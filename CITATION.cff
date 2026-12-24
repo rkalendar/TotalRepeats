@@ -2,8 +2,8 @@ cff-version: 1.2.0
 message: "If you use TotalRepeats, please cite it as below."
 type: software
 title: "TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families"
-version: 4.1.3
-date-released: 2026-11-07
+version: 4.2.0
+date-released: 2026-12-24
 license: GPL-3.0
 repository-code: "https://github.com/rkalendar/TotalRepeats"
 url: "https://digitalgens.org/repeats.html"

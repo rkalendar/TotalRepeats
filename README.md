@@ -7,7 +7,7 @@
 [![Online Tool](https://img.shields.io/badge/Try%20Online-TotalRepeats-green.svg)](https://digitalgens.org/repeats.html)
 [![License](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE.txt)
 
-Documentation: this file · [TotalRepeats_overview.md](TotalRepeats_overview.md) (one-page summary with the workflow figure `TotalRepeats_workflow.svg`) · `TotalRepeats_Run_Guide.docx` (the same documentation as a Word document.
+Documentation: this file · [TotalRepeats_overview.md](TotalRepeats_overview.md) (one-page summary with the workflow figure `TotalRepeats_workflow.svg`) · `TotalRepeats_Run_Guide.docx` (the same documentation as a Word document, generated from this file with `tools/md2docx.py`).
 
 ---
 
@@ -18,7 +18,7 @@ TotalRepeats is *self-calibrated, alignment-free discovery and pangenome compari
 - **One tool for the whole task.** Short tandem repeat detection, *de novo* repeat discovery, soft-masking, clustering of copies into families, strand assignment, optional naming against a library, publication-ready figures, and — for several genomes — a complete pangenome analysis, all from a single run. There is no pipeline of third-party programs to install, configure or keep compatible.
 - **Nothing to install but Java.** A single JAR with no external dependencies, no database and no build step. The same file runs on Windows, Linux and macOS, on a laptop or an HPC node.
 - **No repeat library required.** Repeats are discovered from the sequence itself by k-mer frequency, so TotalRepeats finds the repeats that are actually in the genome — including those absent from every curated database — and works for any organism. A library (Repbase, Dfam/FamDB or your own FASTA) is optional and is used only to name the families found.
-- **Alignment-free, and therefore fast.** No all-against-all alignment is ever performed: detection counts k-mers in a single streaming pass over both strands, and families are built by comparing compact composition profiles. On a 4-core desktop a bacterial genome takes seconds and a 15 Mb eukaryotic chromosome about a minute end to end (see [Measured runtimes](#measured-runtimes)).
+- **Alignment-free, and therefore fast.** Discovery and clustering perform no alignment: detection counts k-mers in a single streaming pass over both strands, and families are built by comparing compact composition profiles. On a 4-core desktop a bacterial genome takes seconds and a 15 Mb eukaryotic chromosome about a minute end to end (see [Measured runtimes](#measured-runtimes)).
 - **Self-calibrated thresholds.** A copy joins a family when its similarity to the family seed clears a chance floor that is *measured from the run's own data*, separately for each block-length class, instead of a fixed sequence-identity cutoff. The decision level therefore adapts to the length distribution and base composition of the genome being analysed. Checked against Smith–Waterman alignment on real genomes, 98–100 % of the seed–member pairs the default measure groups are confirmed homologous (see [Clustering measures](#clustering-measures)).
 - **Deterministic and reproducible.** Clustering runs on all CPU cores by default, and its output is byte-identical whatever the thread count. Pangenome rarefaction curves are computed exactly, not by random permutation. Every output file carries the release identifier that produced it.
 - **Pangenome scale.** The comparative modes address all input files with 64-bit coordinates over a virtual concatenation, so the combined input is limited by RAM, not by Java's 2.1 Gb single-sequence cap. The pangenome report gives core / soft-core / shell / cloud families, rarefaction with a Heaps' law openness estimate, Jaccard and Bray–Curtis genome distances with a UPGMA tree, presence patterns and copy-number variation.
@@ -42,6 +42,7 @@ TotalRepeats is *self-calibrated, alignment-free discovery and pangenome compari
   - [Common Options](#common-options)
   - [Advanced Options](#advanced-options)
 - [Detailed Option Reference](#detailed-option-reference)
+  - [`-msa` — family alignments and consensus sequences](#-msa--family-alignments-and-consensus-sequences)
   - [Clustering measures](#clustering-measures)
   - [Benchmark: sensitivity and speed on simulated genomes](#benchmark-sensitivity-and-speed-on-simulated-genomes)
   - [Measured runtimes](#measured-runtimes)
@@ -81,6 +82,7 @@ In addition, the `-homology` mode inverts the search to report **unique (single-
 |---|---|
 | 🔍 ***De novo* detection** | k-mer-based identification of every repeat class listed in the [Overview](#overview) — no prior repeat library required, no taxon-specific assumptions |
 | 🧪 **Self-calibrated clustering** | Copies are grouped into families against a chance floor measured from the run's own data per length class, not a fixed identity cutoff; 98–100 % of grouped pairs confirmed by alignment on real genomes |
+| 🧾 **Family alignments** | Optional (`-msa`): every family aligned to its seed, with a consensus sequence per family, ready for tree building or for use as a library |
 | 🧬 **Comparative analysis** | Analyse multiple genomes or assemblies simultaneously with synchronized repeat clustering: the same family keeps the same `ClusterID`, colour and label in every per-file and combined report |
 | 🔀 **Polymorphism detection** | Identify repeat presence/absence polymorphisms between genomes (intra- or interspecific) without whole-genome alignment |
 | 🧩 **Pangenome analysis** | Core / soft-core / shell / cloud family classification, exact rarefaction curves with a Heaps' law openness estimate, Jaccard and Bray–Curtis genome distances with a UPGMA tree, presence patterns, copy-number variation, copy-number and bp matrices and a summary figure — from every comparative mode (`-collate`, `-joint`, `-combinemask`) |
@@ -89,7 +91,7 @@ In addition, the `-homology` mode inverts the search to report **unique (single-
 | 🔎 **Unique sequence** | `-homology` masks all homologous sequence within and between genomes and keeps what is single-copy; `-extunique` extracts those regions |
 | 📊 **Vector and raster visualization** | PNG and SVG repeat landscapes, annotated maps, and comparative views, with adjustable dimensions (`image=`, `imgx=`) |
 | ⚡ **Deterministic multithreading** | Clustering and annotation run on all cores by default (`-normal` forces one thread) and give **identical, reproducible** output on every run, whatever the thread count |
-| 📦 **Zero dependencies** | One JAR, Java 25+, nothing else; the test suite (297 checks) needs only a JDK |
+| 📦 **Zero dependencies** | One JAR, Java 25+, nothing else; the test suite (326 checks) needs only a JDK |
 | 🏷️ **Provenance** | The release identifier is printed by `-version`, at the start of every run and in the header of every annotation table |
 
 ---
@@ -203,7 +205,7 @@ The script compiles `src/` together with `tests/` and runs `TestRunner`, which p
 each check and exits non-zero if any fails, so it can gate a build or a CI job:
 
 ```
-PASSED  297 checks in 3.6 s
+PASSED  326 checks in 3.6 s
 ```
 
 | Suite | Checks | Covers |
@@ -215,7 +217,8 @@ PASSED  297 checks in 3.6 s
 | `LongCountSetTest` | 30 | saturating counts, the bit-49 packing and its k ≤ 21 bound, pruning |
 | `MaskResultTest` | 14 | block extraction, length filtering, STR exclusion, letter-range boundaries |
 | `PangenomeAnalysisTest` | 94 | core / accessory / unique and tier classification, exact rarefaction checked against brute-force enumeration of genome subsets, Heaps' law on open and closed pangenomes, Jaccard / Bray–Curtis, UPGMA on a hand-solved matrix, presence patterns, copy-number statistics, record-to-file grouping |
-| `CliTest` | 40 | lenient integer parsing, token-based option parsing, `-pangroup=`, the directory output filter, per-record outputs of a multi-FASTA (including too-short and empty records), `-seqshow` sequences, `-extract` file naming |
+| `FamilyAlignerTest` | 18 | optimal scores checked against brute-force Smith–Waterman, the anchored route, rejection of unrelated sequence, stacking, consensus, coordinates on both strands |
+| `CliTest` | 51 | lenient integer parsing, token-based option parsing, `-pangroup=`, the directory output filter, per-record outputs of a multi-FASTA (including too-short and empty records), `-seqshow` sequences, `-extract` file naming, `-msa` outputs |
 
 A second script, `tools/golden-check.sh`, runs every file-writing mode over deterministic generated genomes and reduces the outputs to a checksum list, so that a refactor can be proven to change no output.
 
@@ -293,13 +296,14 @@ When working with large genomes, allocate additional heap memory using JVM flags
 | `flanks=N` (alias `flangs=N`) | Extend each repeat sequence written with `-seqshow` by N bp on both sides (range: 0–1000; values outside it are clamped) | `0` |
 | `gap=N` | Maximum gap (bp) when merging adjacent repeated k-mers into one block | `2 × kmer` |
 | `-seqshow` | Include repeat sequences in the annotation table | Off |
+| `-msa` (or `-msa=N`) | Align the copies of every family to its seed; write one aligned FASTA per family and the family consensus sequences. `-msa` uses up to 500 longest copies, `-msa=N` the N longest, `-msa=0` all (see [`-msa`](#-msa--family-alignments-and-consensus-sequences)) | Off |
 | `-nossr` | Disable short tandem repeat (STR/SSR) detection | On (detection enabled) |
 | `-maskonly` | Generate only the masked FASTA (skip clustering/annotation) | Off |
 | `-normal` | Use single-threaded clustering (multithreaded is the default) | Off |
 | `-vector` | Cluster by 4-mer composition profile, compared by cosine against a chance floor calibrated per length scale from the run's own data; long seeds are matched window-by-window. Requires no per-block k-mer index, and on the sequences tested groups diverged copies that share no exact k-mer. See [Clustering measures](#clustering-measures) | Default measure |
 | `-contain` | Cluster by asymmetric k-mer containment: groups size-disparate homologous blocks (a short element within a longer one) and reverse-complement copies. Builds a per-block k-mer index costing ~8 bytes per distinct k-mer per block, so size `-Xmx` accordingly. No effect in `-homology`. See [Clustering measures](#clustering-measures) | Not selected |
 | `-help` | Show the usage guide and exit (aliases: `--help`, `-h`, `-?`, `/?`, `/h`, `/help`, and others — see [Basic Syntax](#basic-syntax)) | — |
-| `-version` | Print the release identifier (e.g. `TotalRepeats 4.1.3`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
+| `-version` | Print the release identifier (e.g. `TotalRepeats 4.2.0`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
 
 `-vector` and `-contain` are mutually exclusive; if both are supplied, `-contain` takes precedence. The leading dash is optional and names are case-insensitive: `-kmer=19`, `kmer=19` and `--KMER=19` are equivalent.
 
@@ -381,6 +385,33 @@ java -Djava.util.concurrent.ForkJoinPool.common.parallelism=8 -Xms16g -Xmx32g -j
 ```
 
 Setting that value to `1` runs the parallel code path on a single thread; `-normal` instead selects a separate single-threaded code path. Both end up using one thread, so either works when you need to disable parallelism.
+
+### `-msa` — Family Alignments and Consensus Sequences
+
+```bash
+java -jar TotalRepeats.jar genome.fasta -msa          # up to 500 longest copies per family
+java -jar TotalRepeats.jar genome.fasta -msa=50       # the 50 longest
+java -jar TotalRepeats.jar genome.fasta -msa=0        # every copy
+```
+
+An optional step after clustering; it changes neither the clustering nor any other output. Each copy of a family is aligned locally to the family **seed** (its longest copy), and the pairwise alignments are stacked on the coordinates of the seed (a star alignment).
+
+| Output | Contents |
+|---|---|
+| `<input>_N_msa/family_<ClusterID>.fasta` | The aligned copies of one family in rows of equal length, the seed first |
+| `<input>_N.consensus.fasta` | One consensus record per family, with the number of copies in the family, used, and aligned |
+
+`N` is the record number, as in the annotation table. The comparative modes `-collate`, `-joint` and `-combinemask` write one joint set, `<report>_msa/` and `<report>.consensus.fasta`, in which copies from all genomes are aligned together.
+
+- **Names.** A row is named `Seqid:Start-Stop(strand)`: the *aligned part* of the copy, 1-based, in the coordinates of its own record (in the combined report too).
+- **Scoring.** Match +2, mismatch −3, a gap of *n* bases −(5 + 2*n*) — the scheme used under [Clustering measures](#clustering-measures) to validate the families. An alignment is kept when at most 10⁻³ alignments as good are expected by chance (Karlin–Altman statistics solved for the base composition of the pair).
+- **Copies left out.** A copy without a significant alignment on either strand does not enter the file; `aligned=` below `used=` in the consensus header shows how many. If a copy aligns only on the strand opposite to the one in the annotation table, it is aligned that way and marked `opposite_strand_in_table`.
+- **Only the best local match** of a copy to the seed is used. Parts of a copy outside it are not shown.
+- **Insertions.** Bases a copy has in excess of the seed open a column. Such bases are aligned to the seed's position, not to one another.
+- **Consensus.** Majority base among the copies spanning a column; a column with gaps in more than half of them is dropped. Upper case marks a base carried by more than half of the spanning copies (at least two); lower case marks weaker columns, including parts of the seed no other copy covers.
+- **Long blocks.** Up to 25 million cells (seed × copy) the pairwise alignment is the exact Smith–Waterman optimum; above that it is built by chaining exact 15-mer matches and aligning between them, so it is no longer guaranteed optimal. For very long seeds the number of copies is reduced to keep seed length × copies within 5 × 10⁸.
+
+STR and UCRP blocks are not families and are not aligned. The option has no effect with `-maskonly`, `-homology` and the utility modes, which do not cluster. The consensus file can be passed to another run as a library (`-lib=`).
 
 ### Clustering measures
 
@@ -715,6 +746,7 @@ ATCGATCGATCGATCGATCGATCG...
 | **Repeat annotations** | Tab-delimited table (`.gff`) | Coordinates, classification, strand and family assignment for every repeat block |
 | **Masked genome** | FASTA (`.msk`) | Soft-masked sequence (repeats in lowercase), 70 columns per line; the header records the % repeat coverage |
 | **Repeat landscape** | PNG / SVG | Vector and raster visualization of repeat distribution: the all-repeat track, the STR and UCRP tracks, and one row per family with forward copies in blue and reverse-complement copies in red |
+| **Family alignments** *(with `-msa`)* | Aligned FASTA + consensus FASTA | One multiple alignment per family (`_msa/family_<ClusterID>.fasta`) and one consensus per family (`.consensus.fasta`) |
 | **Summary statistics** | Console and table headers | Genome-wide repeat content, STR content, gap (N) content, masking and total run time, release identifier |
 | **Per-file reports** *(comparative modes)* | Annotation table / PNG / SVG | Individual annotation and images for each input file, alongside the combined output |
 | **Pangenome report** *(comparative modes)* | Text + TSV + Newick + SVG | Core / soft-core / shell / cloud classification, rarefaction and Heaps' law openness, genome distances with a UPGMA tree, presence patterns, copy-number variation, copy-number and bp matrices, and a four-panel figure (see [Pangenome report](#pangenome-report)) |
@@ -913,7 +945,7 @@ Any organism with a DNA sequence. TotalRepeats operates on nucleotide sequence a
 RepeatMasker relies on a curated library (Repbase/Dfam) and performs homology-based detection — it can only find repeats represented in its database. TotalRepeats detects repeats *de novo*, without prior annotation, although sensitivity falls as copies diverge: under simulation, detection at `kmer=19` recovered few copies beyond ~25% substitution (see [Benchmark](#benchmark-sensitivity-and-speed-on-simulated-genomes)). The approaches are complementary: *de novo* detection for discovery, library-based search for classification. The `-maskscomp` option lets you compare their outputs directly, and `-readmask` lets TotalRepeats cluster and draw a mask produced by RepeatMasker.
 
 **Q: What is the difference between TotalRepeats and a de novo pipeline such as RepeatModeler?**
-A *de novo* pipeline chains several programs (k-mer or alignment-based discovery, consensus building, classification, masking) each with its own installation and parameters. TotalRepeats performs discovery, STR detection, family clustering, strand assignment, masking, optional naming, figures and the pangenome comparison in one dependency-free program, without any alignment step, and its clustering threshold is calibrated from the data rather than fixed.
+A *de novo* pipeline chains several programs (k-mer or alignment-based discovery, consensus building, classification, masking) each with its own installation and parameters. TotalRepeats performs discovery, STR detection, family clustering, strand assignment, masking, optional naming, figures and the pangenome comparison in one dependency-free program, without any alignment in discovery or clustering (`-msa` optionally aligns the finished families and writes their consensus sequences), and its clustering threshold is calibrated from the data rather than fixed.
 
 **Q: Can I process multiple genomes at once?**
 Yes. Point TotalRepeats at a directory containing FASTA files, and it will process all of them. Add `-collate` (or `-joint` / `-combinemask`) for synchronized cross-genome repeat clustering — each of these produces a per-file report and image for every input, a combined report and image, and a pangenome report (core / accessory / unique and core / soft-core / shell / cloud families, rarefaction curves with Heaps' law, genome distances and a UPGMA tree, presence patterns, copy-number variation, matrices and a figure). Each input file counts as one genome; `-pangroup=record` compares FASTA records instead. See [Comparing the comparative modes](#comparing-the-comparative-modes) and [Pangenome report](#pangenome-report).
@@ -933,6 +965,8 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 ---
 
 ## Release notes
+
+**4.2.0** — New option `-msa`: the copies of every repeat family are aligned to the family seed and written as one aligned FASTA per family, together with a consensus sequence for each. Off by default; all other outputs are unchanged.
 
 **4.1.3** — Consistent annotation table and documentation revised for review. The table written with `-seqshow` now carries the sequence in its own ninth column, after the (empty) `Phase` column, so the data rows match the header. `--help` was rewritten: every mode and option is described, `-version` is listed and the examples match the current modes. The documentation (README, overview, workflow figure, plain-text readme, Word run guide) was brought in line with the code and extended with measured runtimes; the Word guide is now generated from the README with `tools/md2docx.py`. Repeat detection, masking, clustering and the comparative modes are unchanged from 4.1.0.
 
@@ -966,13 +1000,13 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 If you use TotalRepeats in your research, please cite the software release you used. The release identifier is printed by `-version` and written into the header of every annotation table, so the version behind any result can always be recovered from the output itself. Machine-readable metadata are in [`CITATION.cff`](CITATION.cff) and [`.zenodo.json`](.zenodo.json).
 
-> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.1.3) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.13735264>
+> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.2.0) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.13735264>
 
 ```bibtex
 @software{Kalendar_TotalRepeats_2026,
   author  = {Kalendar, Ruslan},
   title   = {{TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families}},
-  version = {4.1.3},
+  version = {4.2.0},
   year    = {2026},
   url     = {https://github.com/rkalendar/TotalRepeats},
   doi     = {10.5281/zenodo.13735264},
