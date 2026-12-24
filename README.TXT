@@ -1,4 +1,4 @@
-TotalRepeats 4.1.3
+TotalRepeats 4.2.0
 Self-calibrated, alignment-free discovery and pangenome comparison of repeat families.
 An integrated genome-wide platform for rapid de novo identification, classification,
 annotation, comparative (pangenome) analysis and visualization of repetitive elements.
@@ -44,6 +44,8 @@ COMMON OPTIONS                                            default
   -gap=N         largest gap bridged inside a block       2 x kmer
   -flanks=N      flank length added to -seqshow output    0
   -seqshow       write repeat sequences into the table    off
+  -msa, -msa=N   align each family to its seed, write aligned   off
+                 FASTA and consensus (500 / N longest copies, 0 = all)
   -nossr         disable short tandem repeat detection    detection on
   -maskonly      soft-masked FASTA only                   off
   -lib=<path>    annotate families against a FASTA library (Repbase, Dfam, custom)
@@ -79,6 +81,8 @@ OUTPUT
   <input>.msk    soft-masked FASTA (repeats in lower case)
   <input>.png    repeat landscape, raster
   <input>.svg    repeat landscape, vector
+  <input>_N_msa/family_<ClusterID>.fasta, <input>_N.consensus.fasta
+                 family alignments and consensus sequences (with -msa)
   report_pangenome.txt / .tsv / _bp.tsv / _distance.tsv / .nwk / .svg
                  pangenome report of a comparative run
   A multi-record FASTA gets one set of outputs per record (<input>_N.*).
