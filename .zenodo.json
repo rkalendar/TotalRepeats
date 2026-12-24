@@ -10,7 +10,7 @@
       "orcid": "0000-0003-3986-2460"
     }
   ],
-  "license": "GPL-3.0",
+  "license": "GPL-3.0-or-later",
   "keywords": ["repetitive DNA", "transposable elements", "de novo repeat detection", "alignment-free", "k-mer", "pangenome", "genome annotation", "Java"],
   "related_identifiers": [
     { "identifier": "https://github.com/rkalendar/TotalRepeats", "relation": "isSupplementTo", "resource_type": "software" },

@@ -1020,7 +1020,7 @@ Once a peer-reviewed description of TotalRepeats has been published, cite that a
 
 ## License
 
-This project is distributed under the terms of the [GNU General Public License v3.0](LICENSE.txt).
+This project is distributed under the terms of the [GNU General Public License v3.0](LICENSE.txt) or, at your option, any later version (GPL-3.0-or-later).
 
 ---
 

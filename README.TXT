@@ -6,7 +6,7 @@ annotation, comparative (pangenome) analysis and visualization of repetitive ele
 Author:  Ruslan Kalendar (ruslan.kalendar@helsinki.fi)
 Source:  https://github.com/rkalendar/TotalRepeats
 Online:  https://digitalgens.org/repeats.html
-License: GNU GPL v3.0 (LICENSE.txt)
+License: GNU GPL v3.0 or later (LICENSE.txt)
 
 Full documentation: README.md (this folder) and TotalRepeats_Run_Guide.docx.
 
