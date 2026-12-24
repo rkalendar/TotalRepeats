@@ -1,6 +1,6 @@
 # TotalRepeats — general information and workflow
 
-*Reference summary derived from the application source code (release 4.1.3), for the manuscript, users and reviewers. The companion figure is `TotalRepeats_workflow.svg`.*
+*Reference summary derived from the application source code (release 4.2.0), for the manuscript, users and reviewers. The companion figure is `TotalRepeats_workflow.svg`.*
 
 ## Overview
 
@@ -8,7 +8,7 @@ TotalRepeats is a stand-alone Java command-line application for the **de novo di
 
 Three properties distinguish it from library-based annotators and from alignment-based *de novo* tools:
 
-- **Alignment-free throughout.** Detection counts k-mers; family clustering compares 4-mer composition profiles (or exact k-mer containment); library annotation matches families to library sequences by the same measures. No all-against-all alignment is ever performed, which is what makes genome-scale runs take seconds to minutes.
+- **Alignment-free discovery and clustering.** Detection counts k-mers; family clustering compares 4-mer composition profiles (or exact k-mer containment); library annotation matches families to library sequences by the same measures. No all-against-all alignment is ever performed (the optional `-msa` step only aligns the copies of finished families to their seed), which is what makes genome-scale runs take seconds to minutes.
 - **Self-calibrated.** A copy joins a family when its similarity to the family seed clears a chance floor that is measured from the run's own data, separately for each block-length class, instead of a fixed sequence-identity cutoff. The threshold therefore adapts to the length distribution and base composition of the genome being analysed.
 - **Deterministic and scalable.** Multithreaded clustering gives byte-identical output whatever the thread count. Comparative modes address all inputs with 64-bit coordinates over a virtual concatenation, so the combined input is limited by RAM, not by Java's 2.1 Gb single-sequence cap.
 
@@ -16,7 +16,7 @@ The analysis distinguishes three repeat classes: short tandem and low-complexity
 
 ## What the program does (tasks)
 
-The core run performs four sequential tasks on each input sequence, followed by two optional steps:
+The core run performs four sequential tasks on each input sequence, followed by three optional steps:
 
 1. **Sequence parsing and normalization.** FASTA records are read and nucleotides normalized (IUPAC codes kept, U→T, I→C); case is preserved where soft-masking must be respected (`-readmask`, `-extunique`, `-combinemask`). Each record of a multi-record file is analysed on its own.
 2. **STR / low-complexity detection.** A sliding 17-bp window scores local di- and tri-nucleotide diversity; runs that fall below the diversity threshold are masked, short gaps between them are bridged, and surviving blocks (≥ 50 bp) form the STR track. STR positions are excluded from the repeat coverage of the next step.
@@ -24,6 +24,7 @@ The core run performs four sequential tasks on each input sequence, followed by 
 4. **Clustering into families.** Each repeat block becomes a raw count vector over the 238 canonical 4-mers. Blocks are compared by the cosine of those vectors, in both orientations, against a chance floor calibrated per run and per length class from windows of the input itself; a long seed is matched window by window at the candidate's own scale, so a short element that is a copy of part of a longer block is still recognised. Linked blocks form CRP families; blocks that link to nothing become UCRP. `-contain` switches to asymmetric exact-k-mer containment (k chosen from the median block length, odd, 11–23). Clustering is multithreaded and deterministic.
 5. **Reference annotation (optional).** With a library (`-lib=` / `-ref=`), each family is matched to the library sequences and labelled `<n>:<name>` in the annotation table, where *n* is the 1-based index of the matching library entry.
 6. **Pangenome analysis (comparative modes).** Family copies are mapped back to their genome (by default one input file = one genome; `-pangroup=record` makes every FASTA record a genome). The report classifies families as core / accessory / unique and as core / soft-core / shell / cloud, gives the family frequency spectrum, exact rarefaction curves with a Heaps' law openness estimate, Jaccard and Bray–Curtis genome distances with a UPGMA tree, presence patterns, copy-number variation and per-genome summaries.
+7. **Family alignment (optional).** With `-msa`, each copy is aligned locally to its family seed (Smith–Waterman; anchored on exact 15-mer matches for very long pairs), non-significant alignments are discarded, and the pairwise alignments are stacked on the seed into one aligned FASTA and a majority consensus per family. Clustering is not affected.
 
 ## Input data
 
@@ -44,6 +45,7 @@ The core run performs four sequential tasks on each input sequence, followed by 
 | `-gap=` | 2 × kmer | Largest gap bridged when merging repeated k-mers into one block. |
 | `-flanks=` | 0 | Flank length added to each repeat sequence written with `-seqshow` (alias `-flangs=`). |
 | `-seqshow` | off | Write the repeat (and flank) sequence into the annotation table. |
+| `-msa` / `-msa=N` | off / 500 copies | Align the copies of every family to its seed and write the alignments and consensus sequences (N longest copies; 0 = all). |
 | `-nossr` | off | Disable STR / low-complexity detection (on by default). |
 | `-contain` | off | Cluster by exact-k-mer containment instead of the default 4-mer composition profile. |
 | `-normal` | off | Force single-threaded clustering (multithreaded by default). |
@@ -56,6 +58,7 @@ The core run performs four sequential tasks on each input sequence, followed by 
 | Soft-masked sequence | `*.msk` | Input sequence with repeats in lower case, 70 columns per line; header records the % repeat coverage. |
 | Repeat annotation | `*.gff` | One row per repeat block: *Seqid · Repeat (STR / UCRP / CRP or `n:library name`) · ClusterID · Start · Stop · Length · Strand · Phase (empty) · [Sequence ± flanks]*. Header carries the release, run parameters and genome-level metrics. |
 | Repeat-landscape figures | `*.png`, `*.svg` | Genome-scale map showing the all-repeat track and per-class / per-strand tracks (STR, UCRP, CRP forward / reverse). |
+| Family alignments | `*_msa/family_<ClusterID>.fasta`, `*.consensus.fasta` | With `-msa`: one aligned FASTA per family and one consensus record per family. |
 | Pangenome report | `*_pangenome.txt`, `.tsv`, `_bp.tsv`, `_distance.tsv`, `.nwk`, `.svg` | Human-readable summary; copy-number and bp matrices (families × genomes) with tier, pattern and copy-number statistics; Jaccard distance matrix; UPGMA tree in Newick; four-panel figure. |
 | Genome metrics | console + file headers | % sequence covered by repeats, % covered by STR, % gap (N) content, masking and total run time. |
 | Auxiliary reports | `report.txt`, `result.txt`, `*.report` | Produced by `-extract`, `-maskscomp` and `-extunique`. |
