@@ -1000,7 +1000,7 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 If you use TotalRepeats in your research, please cite the software release you used. The release identifier is printed by `-version` and written into the header of every annotation table, so the version behind any result can always be recovered from the output itself. Machine-readable metadata are in [`CITATION.cff`](CITATION.cff) and [`.zenodo.json`](.zenodo.json).
 
-> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.2.0) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.13735264>
+> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.2.0) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.25609100> (all versions); version 4.2.0: <https://doi.org/10.5281/zenodo.25609101>
 
 ```bibtex
 @software{Kalendar_TotalRepeats_2026,
@@ -1009,8 +1009,8 @@ If you use TotalRepeats in your research, please cite the software release you u
   version = {4.2.0},
   year    = {2026},
   url     = {https://github.com/rkalendar/TotalRepeats},
-  doi     = {10.5281/zenodo.13735264},
-  note    = {Online version: https://digitalgens.org/repeats.html}
+  doi     = {10.5281/zenodo.25609100},
+  note    = {DOI of version 4.2.0: 10.5281/zenodo.25609101. Online version: https://digitalgens.org/repeats.html}
 }
 ```
 

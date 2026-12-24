@@ -14,7 +14,7 @@
   "keywords": ["repetitive DNA", "transposable elements", "de novo repeat detection", "alignment-free", "k-mer", "pangenome", "genome annotation", "Java"],
   "related_identifiers": [
     { "identifier": "https://github.com/rkalendar/TotalRepeats", "relation": "isSupplementTo", "resource_type": "software" },
-    { "identifier": "10.5281/zenodo.13735264", "relation": "isNewVersionOf", "resource_type": "software" }
+    { "identifier": "10.5281/zenodo.13735264", "relation": "references", "resource_type": "dataset" }
   ],
   "access_right": "open"
 }
