@@ -85,6 +85,11 @@ public final class TotalRepeatsSearching {
         clusterMode = i;
     }
 
+    /** Copies aligned per family for the -msa output: -1 = no alignment, 0 = every copy. */
+    public void SetFamilyAlignment(int i) {
+        msaCopies = i;
+    }
+
     public void SetShowSeq(boolean i) {
         SeqShow = i;
     }
@@ -292,6 +297,7 @@ public final class TotalRepeatsSearching {
             // Combined report + picture use long coordinates and read the sequence
             // through the SeqStore (so SeqShow works across the whole concatenation).
             SavingGFFLong(ReportFilePath, l, seqslen, bbL, store);
+            SavingFamiliesLong(ReportFilePath, bbL, store, sname, fst);
             SavingSVGLong(ReportFilePath, k, l, iwidth, iheight, seqslen, bbL);
             SavingPangenomeCombined(ReportFilePath, seqslen, bbL, l);   // pangenome: core / accessory / unique families
 
@@ -532,6 +538,7 @@ public final class TotalRepeatsSearching {
 
         if (bbL != null) {
             SavingGFFLong(ReportFilePath, l, seqslen, bbL, store);
+            SavingFamiliesLong(ReportFilePath, bbL, store, sname, fst);
             SavingSVGLong(ReportFilePath, k, l, iwidth, iheight, seqslen, bbL);
             SavingPangenomeCombined(ReportFilePath, seqslen, bbL, l);
             savePerFileReports(k, seqs, seqslen, ssr2, u2, bbL);
@@ -677,6 +684,7 @@ public final class TotalRepeatsSearching {
                 }
                 if (bb != null) {
                     SavingGFF("", i, l, new int[0]);
+                    SavingFamilies(i, fst);
                     SavingPicture("", k, i, l, iwidth, iheight, new int[0]);
                     SavingSVG("", k, i, l, iwidth, iheight, new int[0]);//(int k, int n, int len, int dw, int dh, int[] seqslen)                            
                 }
@@ -753,6 +761,7 @@ public final class TotalRepeatsSearching {
 
                 if (!MaskOnly && bb != null) {
                     SavingGFF("", i, l, new int[0]);
+                    SavingFamilies(i, fst);
                     SavingPicture("", k, i, l, iwidth, iheight, new int[0]);
                     SavingSVG("", k, i, l, iwidth, iheight, new int[0]);//(int k, int n, int len, int dw, int dh, int[] seqslen)
                 }
@@ -806,6 +815,7 @@ public final class TotalRepeatsSearching {
 
                 if (!MaskOnly && bb != null) {
                     SavingGFF("", i, l, new int[0]);
+                    SavingFamilies(i, fst);
                     SavingPicture("", k, i, l, iwidth, iheight, new int[0]);
                     SavingSVG("", k, i, l, iwidth, iheight, new int[0]);//(int k, int n, int len, int dw, int dh, int[] seqslen)
                 }
@@ -1013,6 +1023,26 @@ public final class TotalRepeatsSearching {
         annotations().writeTableLong(reportfile, l, h, bbL, store);
     }
 
+    /** The -msa output of one record: aligned families and consensus, named like its table. */
+    private void SavingFamilies(int n, boolean fst) throws IOException {
+        if (msaCopies < 0) {
+            return;
+        }
+        ArrayList<long[]> rows = new ArrayList<>(bb.size());
+        for (int[] z : bb) {
+            rows.add(Arrays.stream(z).asLongStream().toArray());
+        }
+        SavingFamiliesLong(filePath + "_" + (n + 1), rows, new SeqStore(new String[]{seq[n]}),
+                new String[]{sname[n]}, fst);
+    }
+
+    private void SavingFamiliesLong(String base, ArrayList<long[]> rows, SeqStore store,
+            String[] names, boolean fst) throws IOException {
+        if (msaCopies >= 0) {
+            new FamilyAlignment(store, names, refclust, refsname, msaCopies, fst).write(base, rows);
+        }
+    }
+
     /**
      * Pangenome analysis of the combined clustering. The clusters and record
      * boundaries are passed in global long coordinates, so the report is
@@ -1072,6 +1102,7 @@ public final class TotalRepeatsSearching {
     private boolean SeqShow;
     private boolean SSRdetection = true;
     private boolean MaskOnly;
+    private int msaCopies = -1;         // -msa: copies aligned per family; -1 = off, 0 = all
     private int clusterMode = SequencesClustering.MODE_PROFILE;   // 4-mer profile (-vector) by default; -contain selects containment
     private String filePath;
     private String ReportFilePath;
