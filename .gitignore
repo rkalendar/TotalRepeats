@@ -1,24 +1,25 @@
-# Compiled class file
+# Compiled output
+/build/
+/dist/
 *.class
 
-# Log file
-*.log
+# NetBeans project metadata
+/nbproject/
 
-# BlueJ files
-*.ctxt
+# Claude Code local settings
+**/.claude/settings.local.json
 
-# Mobile Tools for Java (J2ME)
-.mtj.tmp/
+# Manual source snapshots and backups
+/old/
+/src2026*/
 
-# Package Files #
-*.jar
-*.war
-*.nar
-*.ear
-*.zip
-*.tar.gz
+# Test data and run scratch (large genomic inputs + generated masks/reports)
+/test/
+
+# Generated analysis outputs
+*.msk
+*.gff
+
+# Archives
 *.rar
-
-# virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
-hs_err_pid*
-replay_pid*
+*.zip
