@@ -245,7 +245,7 @@ public final class TotalRepeatsSearching {
                 gapslen = fc.getGaps();
             } else {
                 MaskingSequence ms = new MaskingSequence();
-                u = ms.mask(seq[i], ssrmsk, kmerln, minlenseq);
+                u = ms.mask(seq[i], ssrmsk, kmerln, minlenseq, gap);
                 repeatslen = ms.repeatLength();
                 gapslen = ms.gapsLength();
             }
@@ -411,7 +411,7 @@ public final class TotalRepeatsSearching {
         // MaskingSequences gave), returning GLOBAL long blocks. rssr is the per-
         // sequence STR mask. No >2.1 Gb String/array is ever built.
         MaskingSequence ms = new MaskingSequence();
-        long[] u2 = ms.maskCombined(seq, rssr, kmerln, minlenseq);
+        long[] u2 = ms.maskCombined(seq, rssr, kmerln, minlenseq, gap);
         long repBpAll = ms.repeatLength();   // combined totals (used for the summary line)
         long gapBpAll = ms.gapsLength();
 
@@ -507,7 +507,7 @@ public final class TotalRepeatsSearching {
         // "merge into one sequence, block junctions, mask once", but without building
         // a >2.1 Gb String/array. Returns blocks already in GLOBAL long coordinates.
         MaskingSequence ms = new MaskingSequence();
-        long[] u2 = ms.maskCombined(seqs, ssrmsk, kmerln, minlenseq);
+        long[] u2 = ms.maskCombined(seqs, ssrmsk, kmerln, minlenseq, gap);
         long repBpAll = ms.repeatLength();
         long gapBpAll = ms.gapsLength();
 
@@ -735,7 +735,7 @@ public final class TotalRepeatsSearching {
 
                 MaskingSequence ms = new MaskingSequence();
 
-                int[] u = ms.mask(seq[i], ssrmsk, kmerln, minlenseq);
+                int[] u = ms.mask(seq[i], ssrmsk, kmerln, minlenseq, gap);
                 repeatslen += ms.repeatLength();
                 gapslen = ms.gapsLength();
                 repeatslen = percent(repeatslen, l - gapslen);

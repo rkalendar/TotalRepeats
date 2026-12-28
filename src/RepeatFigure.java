@@ -303,7 +303,7 @@ final class RepeatFigure {
                 }
                 sb.append("  <line class=\"").append(cssClass).append("\" x1=\"").append(x1).append("\" y1=\"").append(y).append("\" x2=\"").append(x2).append("\" y2=\"").append(y).append("\" stroke-width=\"").append(dotSize).append("\"/>\n");
                 if (i > 1) {
-                    sb.append("  <text class=\"labelSmall\" x=\"").append(x2 + 1).append("\" y=\"").append(y).append("\">").append(i).append("</text>\n");
+                    sb.append("  <text class=\"labelSmall\" x=\"").append(x2 + 1).append("\" y=\"").append(y).append("\">").append(i + 1).append("</text>\n");
                 }
             }
         }
@@ -423,7 +423,7 @@ final class RepeatFigure {
                 }
                 sb.append("  <line class=\"").append(cssClass).append("\" x1=\"").append(x1).append("\" y1=\"").append(y).append("\" x2=\"").append(x2).append("\" y2=\"").append(y).append("\" stroke-width=\"").append(dotSize).append("\"/>\n");
                 if (i > 1) {
-                    sb.append("  <text class=\"labelSmall\" x=\"").append(x2 + 1).append("\" y=\"").append(y).append("\">").append(i).append("</text>\n");
+                    sb.append("  <text class=\"labelSmall\" x=\"").append(x2 + 1).append("\" y=\"").append(y).append("\">").append(i + 1).append("</text>\n");
                 }
             }
         }
@@ -571,7 +571,7 @@ final class RepeatFigure {
                 }
                 g2d.drawLine(x1, y, x2, y); // draw blue line
                 if (i > 1) {
-                    g2d.drawString(String.valueOf(i), x2 + 10, y);
+                    g2d.drawString(String.valueOf(i + 1), x2 + 10, y);
                 }
             }
 

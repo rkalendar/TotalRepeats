@@ -46,9 +46,10 @@ public class MaskingSequence {
      * excluded from coverage marking
      * @param kmer k-mer length
      * @param minLenSeq minimum repeat-block length to report
+     * @param gap largest number of uncovered bases bridged between two runs
      * @return flat array of [start₀, len₀, start₁, len₁, …]
      */
-    public int[] mask(String seq, byte[] ssrmsk, int kmer, int minLenSeq) {
+    public int[] mask(String seq, byte[] ssrmsk, int kmer, int minLenSeq, int gap) {
         if (kmer > LongCountSet.MAX_KMER) {
             throw new IllegalArgumentException(
                 "LongCountSet requires kmer <= " + LongCountSet.MAX_KMER
@@ -85,7 +86,7 @@ public class MaskingSequence {
         int[] coverage = computeCoverage(kmerMap, fwd, rev, ssrmsk, kmer);
 
         // Phase 3 – build repeat blocks and apply length filter.
-        return buildBlocks(coverage, kmer, minLenSeq, top);
+        return buildBlocks(coverage, minLenSeq, top, gap);
     }
 
     /**
@@ -109,9 +110,10 @@ public class MaskingSequence {
      * @param ssrmsk    per-chunk SSR mask (ssrmsk[c].length == seqs[c].length())
      * @param kmer      k-mer length
      * @param minLenSeq minimum repeat-block length to report
+     * @param gap       largest number of uncovered bases bridged between two runs
      * @return flat GLOBAL array [start0, len0, start1, len1, …] (long)
      */
-    public long[] maskCombined(String[] seqs, byte[][] ssrmsk, int kmer, int minLenSeq) {
+    public long[] maskCombined(String[] seqs, byte[][] ssrmsk, int kmer, int minLenSeq, int gap) {
         if (kmer > LongCountSet.MAX_KMER) {
             throw new IllegalArgumentException(
                 "LongCountSet requires kmer <= " + LongCountSet.MAX_KMER
@@ -162,7 +164,7 @@ public class MaskingSequence {
             markStrandForward(map, fwd, ssrmsk[c], coverage, kmer);
             markStrandReverse(map, rev, ssrmsk[c], coverage, len, kmer);
 
-            int[] local = buildBlocks(coverage, kmer, minLenSeq, top); // sets repeatsLen for THIS chunk
+            int[] local = buildBlocks(coverage, minLenSeq, top, gap); // sets repeatsLen for THIS chunk
             totalRep += repeatsLen;
 
             long[] g = new long[local.length];
@@ -355,10 +357,11 @@ public class MaskingSequence {
      * covered by at least 2 overlapping repeated k-mers). Within that run, the
      * block is retained only when at least 2 positions exceed {@code top} (the
      * half-kmer or full-kmer threshold), which guards against very short
-     * spurious signals. Retained blocks are extended by (kmer-1) at the right
-     * end and merged if they overlap.
+     * spurious signals. Coverage already reaches the last base of the last
+     * repeated k-mer, so a run ends exactly where the repeat does. Retained runs
+     * separated by at most {@code gap} bases are merged into one block.
      */
-    private int[] buildBlocks(int[] coverage, int kmer, int minLenSeq, int top) {
+    private int[] buildBlocks(int[] coverage, int minLenSeq, int top, int gap) {
         final int n = coverage.length;
         List<int[]> blocks = new ArrayList<>();
         int i = 0;
@@ -378,14 +381,12 @@ public class MaskingSequence {
 
                 // Require at least 2 positions with "high" coverage to confirm.
                 if (highCount > 1) {
-                    int blockEnd = Math.min(n - 1, end + kmer - 1);
                     if (!blocks.isEmpty()
-                            && blocks.get(blocks.size() - 1)[1] >= start) {
+                            && start - blocks.get(blocks.size() - 1)[1] - 1 <= gap) {
                         // Merge with the previous block.
-                        blocks.get(blocks.size() - 1)[1]
-                                = Math.max(blocks.get(blocks.size() - 1)[1], blockEnd);
+                        blocks.get(blocks.size() - 1)[1] = end;
                     } else {
-                        blocks.add(new int[]{start, blockEnd});
+                        blocks.add(new int[]{start, end});
                     }
                 }
             } else {

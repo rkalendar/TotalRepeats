@@ -19,7 +19,7 @@ public class TotalRepeats {
     /** Release identifier, printed by -version, in the help header, at the start of
      *  every run and in the header of every annotation table, so that any output
      *  file can be traced to the build that produced it. */
-    public static final String VERSION = "4.2.0";
+    public static final String VERSION = "4.3.0";
 
     /** Boolean mode flags, canonical form: leading dashes stripped, lowercased. */
     private static final Set<String> KNOWN_FLAGS = Set.of(
@@ -31,7 +31,35 @@ public class TotalRepeats {
     private static final Set<String> KNOWN_KEYS = Set.of(
             "out", "lib", "ref", "kmer", "sln", "gap", "imgx", "flanks", "flangs", "image", "pangroup", "msa");
 
+    /** Set by {@link #error}; decides the exit status. */
+    private static boolean failed;
+    /** Whether any input held a sequence / held none: one stray file in a folder is no failure. */
+    private static boolean sequencesRead;
+    private static boolean emptyInput;
+
     public static void main(String[] args) throws IOException {
+        int status = run(args);
+        if (status != 0) {
+            System.exit(status);
+        }
+    }
+
+    /** Runs one command line; 0 when everything asked for was done, 1 otherwise. */
+    static int run(String[] args) throws IOException {
+        failed = false;
+        sequencesRead = false;
+        emptyInput = false;
+        execute(args);
+        return (failed || (emptyInput && !sequencesRead)) ? 1 : 0;
+    }
+
+    /** Reports a problem on stderr and makes the program exit with a non-zero status. */
+    private static void error(String message) {
+        System.err.println(message);
+        failed = true;
+    }
+
+    private static void execute(String[] args) throws IOException {
         if (args.length > 0) {
             if (isVersionRequest(args)) {
                 System.out.println("TotalRepeats " + VERSION);
@@ -115,11 +143,11 @@ public class TotalRepeats {
                     if (outFolder.mkdirs()) {
                         System.out.println("Output folder created: " + outFolder.getAbsolutePath());
                     } else {
-                        System.err.println("Cannot create output folder: " + outdir + ". Using default.");
+                        error("Cannot create output folder: " + outdir + ". Using default.");
                         outdir = "";
                     }
                 } else if (!outFolder.isDirectory()) {
-                    System.err.println("Output path is not a folder: " + outdir + ". Using default.");
+                    error("Output path is not a folder: " + outdir + ". Using default.");
                     outdir = "";
                 } else {
                     System.out.println("Output folder: " + outFolder.getAbsolutePath());
@@ -130,7 +158,7 @@ public class TotalRepeats {
                 reffile = (opts.containsKey("lib") ? opts.get("lib") : opts.get("ref")).trim();
                 File ref = new File(reffile);
                 if (!ref.exists() || !ref.isFile()) {
-                    System.err.println("Reference file does not exist: " + reffile);
+                    error("Reference file does not exist: " + reffile);
                     reffile = "";
                 } else {
                     System.out.println("Reference file found: " + ref.getAbsolutePath());
@@ -229,11 +257,11 @@ public class TotalRepeats {
                 if (folder.isDirectory()) {
                     File[] files = folder.listFiles();
                     if (files == null) {
-                        System.err.println("Cannot read directory: " + folder.toString());
+                        error("Cannot read directory: " + folder.toString());
                         return;
                     }
                     if (files.length == 0) {
-                        System.err.println("No files: " + folder.toString());
+                        error("No files: " + folder.toString());
                         return;
                     }
                     int k = -1;
@@ -253,7 +281,7 @@ public class TotalRepeats {
                                 + " previously generated output file(s) in the input folder.");
                     }
                     if (k < 0) {
-                        System.err.println("No input sequence files in: " + folder.toString());
+                        error("No input sequence files in: " + folder.toString());
                         return;
                     }
 
@@ -271,7 +299,7 @@ public class TotalRepeats {
                                 try {
                                     ExtractFiles(nfile, outdir, used);
                                 } catch (Exception e) {
-                                    System.err.println("Failed to open file: " + nfile + " — " + e.getMessage());
+                                    error("Failed to open file: " + nfile + " — " + e.getMessage());
                                 }
                             }
                         }
@@ -284,7 +312,7 @@ public class TotalRepeats {
                                 try {
                                     ReadingMaskFile(nfile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, fastclustering, clusterMode, msa, ssrdetect, outdir);
                                 } catch (Exception e) {
-                                    System.err.println("Failed to open file: " + nfile + " — " + e.getMessage());
+                                    error("Failed to open file: " + nfile + " — " + e.getMessage());
                                 }
                             }
                         }
@@ -297,7 +325,7 @@ public class TotalRepeats {
                                 try {
                                     ReadingUpperMaskFile(nfile, seqlen, gap, outdir);
                                 } catch (IOException e) {
-                                    System.err.println("Failed to open file: " + nfile + " — " + e.getMessage());
+                                    error("Failed to open file: " + nfile + " — " + e.getMessage());
                                 }
                             }
                         }
@@ -310,7 +338,7 @@ public class TotalRepeats {
                                 try {
                                     ReadingGffFile(nfile, imaged, width, hight, outdir);
                                 } catch (Exception e) {
-                                    System.err.println("Failed to open file: " + nfile + " — " + e.getMessage());
+                                    error("Failed to open file: " + nfile + " — " + e.getMessage());
                                 }
                             }
                         }
@@ -322,7 +350,7 @@ public class TotalRepeats {
                             try {
                                 TotalRepeatsResult(nfile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, ssrdetect, outdir);
                             } catch (Exception e) {
-                                System.err.println("Failed to open file: " + nfile + " — " + e.getMessage());
+                                error("Failed to open file: " + nfile + " — " + e.getMessage());
                             }
                         }
                     }
@@ -355,7 +383,7 @@ public class TotalRepeats {
             } else {
                 // No file or folder to analyse: report the problem and show usage.
                 System.err.println();
-                System.err.println("ERROR: input file or folder not found: " + infile);
+                error("ERROR: input file or folder not found: " + infile);
                 System.err.println("There is no sequence file to analyse. Provide the input path as the first argument.\n");
                 printHelp();
             }
@@ -615,6 +643,7 @@ public class TotalRepeats {
     }
 
     private static void printFastaFormatHelp() {
+        emptyInput = true;
         System.out.println("There is no sequence(s).");
         System.out.println("File format in Fasta:\n>header\nsequence here\n\nIn FASTA format the line before the nucleotide sequence, called the FASTA definition line, must begin with a carat (\">\"), followed by a unique SeqID (sequence identifier).\nThe line after the FASTA definition line begins the nucleotide sequence.\n");
         System.out.println(">seq1\nactacatactacatcactctctctccgcacag\n");
@@ -652,6 +681,7 @@ public class TotalRepeats {
                         : FastaReader.fromPath(Paths.get(nfile));   // with normalisation
 
                 if (!rf.isEmpty()) {
+                    sequencesRead = true;
                     System.out.println("The target file contains " + rf.getSequenceCount() + " sequence(s)");
 
                     names.addAll(rf.getNames());
@@ -671,12 +701,18 @@ public class TotalRepeats {
 
                     System.out.println("Target file: " + nfile);
                 } else {
-                    fnames.add(nfile);
+                    // no record, so no entry in fnames either: the lists run in parallel
+                    System.out.println("No sequence in: " + nfile);
                     printFastaFormatHelp();
                 }
             } catch (IOException e) {
-                System.err.println("Failed to open file: " + nfile + " — " + e.getMessage());
+                error("Failed to open file: " + nfile + " — " + e.getMessage());
             }
+        }
+
+        if (seqs.isEmpty()) {
+            error("No sequences to analyse in the input folder.");
+            return;
         }
 
         System.out.println("\nTotalRepeats " + VERSION + " - running...");
@@ -721,7 +757,7 @@ public class TotalRepeats {
         Path parentDir = path.getParent();
         Path effectiveDir = (outdir != null && !outdir.isEmpty()) ? Paths.get(outdir) : parentDir;
         if (effectiveDir == null) {
-            System.err.println("Cannot determine output directory for combined result.");
+            error("Cannot determine output directory for combined result.");
             return;
         }
 
@@ -771,6 +807,7 @@ public class TotalRepeats {
                 printFastaFormatHelp();
                 return;
             }
+            sequencesRead = true;
 
             System.out.println("\nTotalRepeats " + VERSION + " - running...");
             System.out.println("kmer=" + kmer);
@@ -817,7 +854,7 @@ public class TotalRepeats {
             System.out.println("Total duration: " + duration + " seconds\n");
 
         } catch (IOException e) {
-            System.err.println("Error reading file: " + e.getMessage());
+            error("Error reading file: " + e.getMessage());
         }
     }
 
@@ -839,6 +876,7 @@ public class TotalRepeats {
                 printFastaFormatHelp();
                 return;
             }
+            sequencesRead = true;
 
             System.out.println("\nTotalRepeats " + VERSION + " - running...");
             System.out.println("Target file: " + inputFile);
@@ -855,7 +893,7 @@ public class TotalRepeats {
             s2.RunUniquesMaskSaving(gap, seqlen);
 
         } catch (IOException e) {
-            System.err.println("Error reading file: " + e.getMessage());
+            error("Error reading file: " + e.getMessage());
         }
     }
 
@@ -911,7 +949,7 @@ public class TotalRepeats {
             }
             System.out.println("File(s) processed successfully.");
         } catch (IOException e) {
-            System.err.println("Error processing file: " + inputFile + " — " + e.getMessage());
+            error("Error processing file: " + inputFile + " — " + e.getMessage());
         }
     }
 
@@ -963,7 +1001,11 @@ public class TotalRepeats {
                     String inputFile2 = parentDir + File.separator + s[1].trim();
 
                     FileMasksComparator fc = new FileMasksComparator();
-                    sb.append(fc.AnalysisFiles(inputFile1, inputFile2)).append("\n\n");
+                    StringBuilder result = fc.AnalysisFiles(inputFile1, inputFile2);
+                    if (result.indexOf("ERROR: ") >= 0) {
+                        error("Error comparing " + inputFile1 + " and " + inputFile2 + ": see " + saveFile);
+                    }
+                    sb.append(result).append("\n\n");
                 }
             }
             try (BufferedWriter report = new BufferedWriter(new FileWriter(saveFile))) {
@@ -971,7 +1013,7 @@ public class TotalRepeats {
             }
             System.out.println("Files processed successfully.");
         } catch (IOException e) {
-            System.err.println("Error processing mask comparison: " + e.getMessage());
+            error("Error processing mask comparison: " + e.getMessage());
         }
     }
 
@@ -985,6 +1027,7 @@ public class TotalRepeats {
                 printFastaFormatHelp();
                 return;
             }
+            sequencesRead = true;
 
             System.out.println("\nTotalRepeats " + VERSION + " - running...");
             System.out.println("Target file: " + inputFile);
@@ -1021,7 +1064,7 @@ public class TotalRepeats {
             s2.RunThroughMask(imgx, fst);
 
         } catch (IOException e) {
-            System.err.println("Error reading file: " + e.getMessage());
+            error("Error reading file: " + e.getMessage());
         }
     }
 
@@ -1036,7 +1079,7 @@ public class TotalRepeats {
             }
             s2.RunThroughGFF(inputGFFfile, imgx);
         } catch (IOException e) {
-            System.err.println("Error reading file: " + e.getMessage());
+            error("Error reading file: " + e.getMessage());
         }
     }
 

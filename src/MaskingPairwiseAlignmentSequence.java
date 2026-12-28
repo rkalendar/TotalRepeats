@@ -60,7 +60,7 @@ public class MaskingPairwiseAlignmentSequence {
 
                 if (runLen > kmer) {
                     int seqStart = start;
-                    int seqEnd   = Math.min(n - 1, end + kmer - 1);
+                    int seqEnd   = end;   // the mask marks whole matches, so the run end is exact
 
                     if (blocks.isEmpty() || blocks.get(blocks.size() - 1)[1] < seqStart) {
                         blocks.add(new int[]{seqStart, seqEnd});

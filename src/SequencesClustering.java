@@ -316,6 +316,12 @@ public final class SequencesClustering {
         BASE_CODE['c'] = 1;
         BASE_CODE['g'] = 2;
         BASE_CODE['t'] = 3;
+        // Upper case too: a sequence read from a soft mask keeps its case, and its unmasked
+        // part is needed to calibrate the chance floors exactly as in the original run.
+        BASE_CODE['A'] = 0;
+        BASE_CODE['C'] = 1;
+        BASE_CODE['G'] = 2;
+        BASE_CODE['T'] = 3;
 
         Arrays.fill(FWD_INDEX, -1);
         Arrays.fill(RC_INDEX, -1);
@@ -1291,7 +1297,8 @@ public final class SequencesClustering {
 
     // ── Reference matching ──────────────────────────────────────────────────────
     /**
-     * Annotates each cluster with the first matching reference. Members are
+     * Annotates each cluster with the best reference of its longest member that
+     * matches any. Members are
      * grouped by cluster in a single pass (only positive ids — i.e. seeds and
      * forward members — exactly as the original, which compared {@code clusterIds[i] ==
      * clusterId}), and each member is matched using the forward vector already
@@ -1331,10 +1338,7 @@ public final class SequencesClustering {
                 if ((sTo - sFrom) < MIN_COSINE_NNZ) {
                     continue;   // can't match anything
                 }
-                int matchedRef = findMatchingReference(refFwdIdx, refFwdVal, refFwdPtr, refFwdNorm, seq, sFrom, sTo);
-                if (matchedRef < 0) {
-                    matchedRef = findMatchingReference(refRevIdx, refRevVal, refRevPtr, refRevNorm, seq, sFrom, sTo);
-                }
+                int matchedRef = findBestReference(seq, sFrom, sTo);
                 if (matchedRef >= 0) {
                     clusterToRef[clusterId] = matchedRef + 1; // 1-indexed
                     break;
@@ -1346,22 +1350,17 @@ public final class SequencesClustering {
     }
 
     /**
-     * Finds the first reference whose vector is sufficiently similar to the
-     * sequence's forward vector (CSR row {@code [seqFrom, seqTo)} of
-     * {@code fwd*}). Mirrors the original
-     * {@code computeSimilarity(refVector, seqVector, false)}: a=ref value,
-     * b=seq value, full (non-early-exit) computation.
+     * The reference most similar to a sequence's forward vector (CSR row
+     * {@code [seqFrom, seqTo)} of {@code fwd*}) among those that clear the chance
+     * floor, in either orientation. On a tie the earlier library entry wins.
      *
      * @return reference index (0-based), or -1 if no match
      */
-    private int findMatchingReference(int[] refIdx, int[] refVal, int[] refPtr, double[] refNorm,
-            int seq, int seqFrom, int seqTo) {
+    private int findBestReference(int seq, int seqFrom, int seqTo) {
         final int seqLen = (int) sequences[seq][1];
+        int best = -1;
+        double bestSimilarity = 0;
         for (int r = 0; r < numReferenceSeqs; r++) {
-            int rFrom = refPtr[r], rTo = refPtr[r + 1];
-            if ((rTo - rFrom) < MIN_COSINE_NNZ) {
-                continue;   // short/empty ref can't match
-            }
             // A library entry and a block are rarely the same length, so the floor is taken
             // at the shorter of the two — the noisier side is what sets the chance level.
             int scale = Math.min(seqLen, referenceSeqs[r].length());
@@ -1369,13 +1368,25 @@ public final class SequencesClustering {
             if (floor > 1.0) {
                 continue;
             }
-            double similarity = cosineMerge(refIdx, refVal, rFrom, rTo, refNorm[r],
-                    fwdIdx, fwdVal, seqFrom, seqTo, fwdNorm[seq]);
-            if (similarity > floor) {
-                return r;
+            double similarity = Math.max(
+                    referenceSimilarity(refFwdIdx, refFwdVal, refFwdPtr, refFwdNorm, r, seq, seqFrom, seqTo),
+                    referenceSimilarity(refRevIdx, refRevVal, refRevPtr, refRevNorm, r, seq, seqFrom, seqTo));
+            if (similarity > floor && similarity > bestSimilarity) {
+                best = r;
+                bestSimilarity = similarity;
             }
         }
-        return -1;
+        return best;
+    }
+
+    private double referenceSimilarity(int[] refIdx, int[] refVal, int[] refPtr, double[] refNorm, int r,
+            int seq, int seqFrom, int seqTo) {
+        int rFrom = refPtr[r], rTo = refPtr[r + 1];
+        if ((rTo - rFrom) < MIN_COSINE_NNZ) {
+            return 0;   // short/empty ref can't match
+        }
+        return cosineMerge(refIdx, refVal, rFrom, rTo, refNorm[r],
+                fwdIdx, fwdVal, seqFrom, seqTo, fwdNorm[seq]);
     }
 
     // ── Containment backend (the -contain mode) ─────────────────────────────────
@@ -1731,7 +1742,8 @@ public final class SequencesClustering {
 
     /**
      * Containment version of {@link #matchClustersToReferences}: annotates each
-     * cluster with the first reference a member is contained in. References become
+     * cluster with the reference that holds most of the k-mers of its longest matching
+     * member; on a tie the shorter reference wins, then the earlier one. References become
      * forward/reverse k-mer sets (short ones, length <= MIN_REF_LENGTH, are
      * dropped to empty). Members are grouped by cluster exactly as the default
      * matcher (positive ids, i.e. seeds and forward members), and the returned
@@ -1787,6 +1799,7 @@ public final class SequencesClustering {
                     continue;
                 }
                 int matchedRef = -1;
+                int bestShared = 0;
                 for (int r = 0; r < n; r++) {
                     long[] refF = rF[r];
                     if (refF.length < MIN_SHARED_KMERS) {
@@ -1798,8 +1811,11 @@ public final class SequencesClustering {
                     }
                     double c = (double) shared / memF.length;
                     if (c > containmentFloor(memF.length, refF.length, pow4k) && c >= MIN_CONTAINMENT) {
-                        matchedRef = r;
-                        break;
+                        if (shared > bestShared
+                                || (shared == bestShared && refF.length < rF[matchedRef].length)) {
+                            matchedRef = r;
+                            bestShared = shared;
+                        }
                     }
                 }
                 if (matchedRef >= 0) {
