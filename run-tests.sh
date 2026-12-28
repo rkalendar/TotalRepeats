@@ -1,6 +1,6 @@
 #!/bin/sh
 # Compiles TotalRepeats together with its test suite and runs the suite.
-# Requires only a JDK (25+); there are no external test dependencies.
+# Requires only a JDK (26+); there are no external test dependencies.
 #
 #   ./run-tests.sh
 #

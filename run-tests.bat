@@ -1,6 +1,6 @@
 @echo off
 REM Compiles TotalRepeats together with its test suite and runs the suite.
-REM Requires only a JDK (25+); there are no external test dependencies.
+REM Requires only a JDK (26+); there are no external test dependencies.
 REM
 REM   run-tests.bat
 REM

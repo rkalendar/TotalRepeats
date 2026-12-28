@@ -2,7 +2,7 @@
 
 **an integrated genome-wide platform for rapid de novo identification, classification, annotation, comparative analysis (pangenome), and visualization of repetitive elements**
 
-[![Java](https://img.shields.io/badge/Java-25+-orange.svg?logo=openjdk)](https://www.oracle.com/java/technologies/downloads/)
+[![Java](https://img.shields.io/badge/Java-26+-orange.svg?logo=openjdk)](https://www.oracle.com/java/technologies/downloads/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue.svg)]()
 [![Online Tool](https://img.shields.io/badge/Try%20Online-TotalRepeats-green.svg)](https://digitalgens.org/repeats.html)
 [![License](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE.txt)
@@ -91,7 +91,7 @@ In addition, the `-homology` mode inverts the search to report **unique (single-
 | 🔎 **Unique sequence** | `-homology` masks all homologous sequence within and between genomes and keeps what is single-copy; `-extunique` extracts those regions |
 | 📊 **Vector and raster visualization** | PNG and SVG repeat landscapes, annotated maps, and comparative views, with adjustable dimensions (`image=`, `imgx=`) |
 | ⚡ **Deterministic multithreading** | Clustering and annotation run on all cores by default (`-normal` forces one thread) and give **identical, reproducible** output on every run, whatever the thread count |
-| 📦 **Zero dependencies** | One JAR, Java 25+, nothing else; the test suite (326 checks) needs only a JDK |
+| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (358 checks) needs only a JDK |
 | 🏷️ **Provenance** | The release identifier is printed by `-version`, at the start of every run and in the header of every annotation table |
 
 ---
@@ -143,7 +143,7 @@ In addition, the `-homology` mode inverts the search to report **unique (single-
 
 | Requirement | Details |
 |---|---|
-| **Java** | Version **25** or higher ([download](https://www.oracle.com/java/technologies/downloads/)); tested with JDK 25 and 26 |
+| **Java** | Version **26** or higher ([download](https://www.oracle.com/java/technologies/downloads/)); tested with JDK 26 |
 | **OS** | Windows, Linux, or macOS — platform-independent |
 | **RAM** | Depends on genome size (see [Memory Configuration](#memory-configuration)) |
 | **Anything else** | Nothing: no libraries, databases, Python/R packages or external programs |
@@ -152,7 +152,7 @@ In addition, the `-homology` mode inverts the search to report **unique (single-
 > ```bash
 > java -version
 > ```
-> If you see a version below 25, update Java or install via [Conda](#option-2-using-conda).
+> If you see a version below 26, update Java or install via [Conda](#option-2-using-conda).
 
 **Setting `JAVA_HOME` / `PATH`:** <https://www.java.com/en/download/help/path.html>
 
@@ -167,7 +167,7 @@ In addition, the `-homology` mode inverts the search to report **unique (single-
 git clone https://github.com/rkalendar/TotalRepeats.git
 cd TotalRepeats
 
-# 2. Confirm Java 25+ is available
+# 2. Confirm Java 26+ is available
 java -version
 
 # 3. Run — no build step required
@@ -176,14 +176,14 @@ java -jar dist/TotalRepeats.jar genome.fasta -out=/path/to/results/
 
 ### Option 2: Using Conda
 
-If Java 25 is not installed system-wide:
+If Java 26 is not installed system-wide:
 
 ```bash
 # Create a dedicated environment
 conda config --add channels conda-forge
 conda config --set channel_priority strict
-conda create -n java25 openjdk=25
-conda activate java25
+conda create -n java26 openjdk=26
+conda activate java26
 
 # Verify
 java -version
@@ -205,7 +205,7 @@ The script compiles `src/` together with `tests/` and runs `TestRunner`, which p
 each check and exits non-zero if any fails, so it can gate a build or a CI job:
 
 ```
-PASSED  326 checks in 3.6 s
+PASSED  358 checks in 10 s
 ```
 
 | Suite | Checks | Covers |
@@ -216,9 +216,10 @@ PASSED  326 checks in 3.6 s
 | `LongIntHashMapTest` | 36 | insertion, tombstones, growth, `retainAtLeast`, `mergeInto` |
 | `LongCountSetTest` | 30 | saturating counts, the bit-49 packing and its k ≤ 21 bound, pruning |
 | `MaskResultTest` | 14 | block extraction, length filtering, STR exclusion, letter-range boundaries |
+| `MaskingSequenceTest` | 6 | exact block ends, also in the pairwise masker and at the end of a sequence, the effect of `gap=` |
 | `PangenomeAnalysisTest` | 94 | core / accessory / unique and tier classification, exact rarefaction checked against brute-force enumeration of genome subsets, Heaps' law on open and closed pangenomes, Jaccard / Bray–Curtis, UPGMA on a hand-solved matrix, presence patterns, copy-number statistics, record-to-file grouping |
 | `FamilyAlignerTest` | 18 | optimal scores checked against brute-force Smith–Waterman, the anchored route, rejection of unrelated sequence, stacking, consensus, coordinates on both strands |
-| `CliTest` | 51 | lenient integer parsing, token-based option parsing, `-pangroup=`, the directory output filter, per-record outputs of a multi-FASTA (including too-short and empty records), `-seqshow` sequences, `-extract` file naming, `-msa` outputs |
+| `CliTest` | 77 | lenient integer parsing, token-based option parsing, `-pangroup=`, the directory output filter, per-record outputs of a multi-FASTA (including too-short and empty records), `-seqshow` sequences, `-extract` file naming, `-msa` outputs, file names in combined runs, `-readmask` and `-readgff` against the original run, best library match, exit status |
 
 A second script, `tools/golden-check.sh`, runs every file-writing mode over deterministic generated genomes and reduces the outputs to a checksum list, so that a refactor can be proven to change no output.
 
@@ -303,7 +304,7 @@ When working with large genomes, allocate additional heap memory using JVM flags
 | `-vector` | Cluster by 4-mer composition profile, compared by cosine against a chance floor calibrated per length scale from the run's own data; long seeds are matched window-by-window. Requires no per-block k-mer index, and on the sequences tested groups diverged copies that share no exact k-mer. See [Clustering measures](#clustering-measures) | Default measure |
 | `-contain` | Cluster by asymmetric k-mer containment: groups size-disparate homologous blocks (a short element within a longer one) and reverse-complement copies. Builds a per-block k-mer index costing ~8 bytes per distinct k-mer per block, so size `-Xmx` accordingly. No effect in `-homology`. See [Clustering measures](#clustering-measures) | Not selected |
 | `-help` | Show the usage guide and exit (aliases: `--help`, `-h`, `-?`, `/?`, `/h`, `/help`, and others — see [Basic Syntax](#basic-syntax)) | — |
-| `-version` | Print the release identifier (e.g. `TotalRepeats 4.2.0`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
+| `-version` | Print the release identifier (e.g. `TotalRepeats 4.3.0`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
 
 `-vector` and `-contain` are mutually exclusive; if both are supplied, `-contain` takes precedence. The leading dash is optional and names are case-insensitive: `-kmer=19`, `kmer=19` and `--KMER=19` are equivalent.
 
@@ -431,6 +432,8 @@ Each block becomes a raw count vector over the 238 canonical 4-mers, and two blo
 - **Cosine over raw counts.** Comparing full count vectors keeps the information in which 4-mers are **absent** — the main signal for a short block — and gives every block, however short, something to compare.
 
 The measure requires no per-block k-mer index, so its memory footprint is small and nearly constant, and it is the only measure that resolves homology too diverged to share exact k-mers. Each comparison is a single merge pass over two sparse vectors; the per-run calibration costs a few hundred window-vector builds, and scoring a candidate against dense seed-window vectors by direct indexing keeps the window scan cheap, so `-vector` is the faster of the two measures on large block sets (see [Benchmark](#benchmark-sensitivity-and-speed-on-simulated-genomes)).
+
+> **Measured with earlier releases.** The block and family counts, scores and run times in this section, up to and including [Measured runtimes](#measured-runtimes), were obtained before release 4.3.0 and have not been repeated. Release 4.3.0 changed the block ends and the merging of blocks (see [Release notes](#release-notes)), so current runs give different counts.
 
 **Validation against alignment.** Grouping more blocks is not by itself a measure of quality — a loose threshold inflates it with noise — so the families were checked against evidence independent of both measures: whether a member shares exact 25-mers with its family's seed (the probability that a given 25-mer matches at a given position under a uniform base model is 4⁻²⁵), adjudicated by Smith–Waterman local alignment (match +2, mismatch −3, gap open/extend −5/−2, both orientations) against a null built by shuffling the seed, calling a pair homologous when it scores at least twice its own shuffled null. On `MF782455` (a 1.4 Mb viral genome; 765 non-SSR blocks, median block length 190 bp; default parameters `kmer=19`, `sln=80`):
 
@@ -569,7 +572,7 @@ Annotate detected repeat families against a curated database. `-ref=<path>` is a
 java -Xms16g -Xmx32g -jar TotalRepeats.jar genome.fasta -lib=/path/to/library.ref
 ```
 
-A family that matches a library entry is labelled `<n>:<name>` in the `Repeat` column of the annotation table and in the figure legend, where *n* is the 1-based position of the entry in the library and *name* its FASTA identifier. Families without a match keep the label `CRP`.
+A family that matches a library entry is labelled `<n>:<name>` in the `Repeat` column of the annotation table, where *n* is the 1-based position of the entry in the library and *name* its FASTA identifier. When several entries match, the most similar one is used (with `-contain`, the one holding most of the family's k-mers), so the order of the library matters only for ties. Families without a match keep the label `CRP`. In the figures every family row carries its `ClusterID`.
 
 ### Comparing the comparative modes
 
@@ -850,6 +853,10 @@ java -jar TotalRepeats.jar comparison_list.txt -maskscomp
 
 ## Troubleshooting
 
+### Exit status
+
+The program exits with `0` when everything asked for was done, and with `1` when the input, the library or the output folder cannot be used, a file cannot be read or processed, or no sequence is found. After a problem with the library, the output folder or one file of a folder, the rest of the run is still completed. A stray file without sequences in an input folder is skipped and is not an error.
+
 ### No input file (usage is printed instead of results)
 
 If you launch TotalRepeats with no arguments, with an explicit help flag, or with a first argument that is not an existing file or folder, the program prints the usage guide and exits without analysing anything:
@@ -875,7 +882,7 @@ The recognised help flags are listed under [Basic Syntax](#basic-syntax).
 
 ### Java version errors
 
-Ensure Java 25 or higher is installed and active:
+Ensure Java 26 or higher is installed and active:
 
 ```bash
 java -version
@@ -884,7 +891,7 @@ java -version
 If multiple Java versions are installed, set `JAVA_HOME` explicitly:
 
 ```bash
-export JAVA_HOME=/path/to/jdk-25
+export JAVA_HOME=/path/to/jdk-26
 export PATH="$JAVA_HOME/bin:$PATH"
 ```
 
@@ -966,6 +973,18 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 ## Release notes
 
+**4.3.0** — Corrections that change the results: coordinates, masks and families differ from 4.2.0, so do not mix tables of the two releases.
+
+- *Block ends.* A repeat block ends at its last repeated base; it used to run `kmer − 1` bases further (18 bp by default). The same is corrected in `-amask`.
+- *`gap=` takes effect.* Runs of repeated k-mers at most `gap` bases apart now form one block, as documented (default `2 × kmer`); the option was ignored before. Repeats are less fragmented: on the five chromosomes of *Arabidopsis thaliana*, analysed one by one with default parameters, there were 29% fewer blocks and 25% fewer families, at the same run time.
+- *`-readmask` and `-combinemask`* recover the blocks and families of the run that wrote the mask, given the same parameters.
+- *`-readgff`* redraws the figure correctly; every block was drawn at the left edge.
+- *`-lib=`* names a family after the best matching entry instead of the first acceptable one.
+- *Combined runs.* A file without sequences in the input folder no longer shifts the names of the output files.
+- *Figures.* The number beside a family row is its `ClusterID`; it was one too low.
+- *[Exit status](#exit-status)* is `1` after an error; it was always `0`.
+- *Java 26* or later is required.
+
 **4.2.0** — New option `-msa`: the copies of every repeat family are aligned to the family seed and written as one aligned FASTA per family, together with a consensus sequence for each. Off by default; all other outputs are unchanged.
 
 **4.1.3** — Consistent annotation table and documentation revised for review. The table written with `-seqshow` now carries the sequence in its own ninth column, after the (empty) `Phase` column, so the data rows match the header. `--help` was rewritten: every mode and option is described, `-version` is listed and the examples match the current modes. The documentation (README, overview, workflow figure, plain-text readme, Word run guide) was brought in line with the code and extended with measured runtimes; the Word guide is now generated from the README with `tools/md2docx.py`. Repeat detection, masking, clustering and the comparative modes are unchanged from 4.1.0.
@@ -1000,17 +1019,17 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 If you use TotalRepeats in your research, please cite the software release you used. The release identifier is printed by `-version` and written into the header of every annotation table, so the version behind any result can always be recovered from the output itself. Machine-readable metadata are in [`CITATION.cff`](CITATION.cff) and [`.zenodo.json`](.zenodo.json).
 
-> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.2.0) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.25609100> (all versions); version 4.2.0: <https://doi.org/10.5281/zenodo.25609101>
+> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.3.0) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.25609100> (all versions)
 
 ```bibtex
 @software{Kalendar_TotalRepeats_2026,
   author  = {Kalendar, Ruslan},
   title   = {{TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families}},
-  version = {4.2.0},
+  version = {4.3.0},
   year    = {2026},
   url     = {https://github.com/rkalendar/TotalRepeats},
   doi     = {10.5281/zenodo.25609100},
-  note    = {DOI of version 4.2.0: 10.5281/zenodo.25609101. Online version: https://digitalgens.org/repeats.html}
+  note    = {Online version: https://digitalgens.org/repeats.html}
 }
 ```
 

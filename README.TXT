@@ -1,4 +1,4 @@
-TotalRepeats 4.2.0
+TotalRepeats 4.3.0
 Self-calibrated, alignment-free discovery and pangenome comparison of repeat families.
 An integrated genome-wide platform for rapid de novo identification, classification,
 annotation, comparative (pangenome) analysis and visualization of repetitive elements.
@@ -12,7 +12,7 @@ Full documentation: README.md (this folder) and TotalRepeats_Run_Guide.docx.
 
 
 REQUIREMENTS
-  Java 25 or later (https://www.oracle.com/java/technologies/downloads/).
+  Java 26 or later (https://www.oracle.com/java/technologies/downloads/).
   Nothing else: TotalRepeats is a single JAR with no external dependencies,
   no database and no build step. Windows, Linux and macOS.
 
