@@ -19,6 +19,9 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  */
 final class CliTest {
 
+    /** Exit status of the last {@link #runMain}. */
+    private static int lastStatus;
+
     private CliTest() {
     }
 
@@ -32,6 +35,10 @@ final class CliTest {
             multiFasta(tmp);
             extract(tmp);
             familyAlignment(tmp);
+            combinedNames(tmp);
+            readBack(tmp);
+            library(tmp);
+            exitStatus(tmp);
         } finally {
             deleteTree(tmp);
         }
@@ -254,6 +261,162 @@ final class CliTest {
         TestRunner.ok("-msa warns in a mode without clustering", mo.contains("-msa has no effect"));
     }
 
+    // ── Combined runs: a file without sequences must not shift the names ────
+
+    private static void combinedNames(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("names"));
+        Files.writeString(dir.resolve("a.fa"), ">ra\n" + withRepeats(21, 4) + "\n", UTF_8);
+        Files.writeString(dir.resolve("b.txt"), "Some notes on the project, nothing else.\n", UTF_8);
+        Files.writeString(dir.resolve("c.fa"), ">rc\n" + withRepeats(22, 4) + "\n", UTF_8);
+        for (String mode : new String[]{"-collate", "-joint", "-homology"}) {
+            Path out = Files.createDirectories(tmp.resolve("names" + mode));
+            runMain(dir.toString(), mode, "-out=" + out);
+            TestRunner.ok(mode + " writes each genome under its own file name",
+                    !Files.exists(out.resolve("b.txt.msk"))
+                    && Files.readString(out.resolve("a.fa.msk"), UTF_8).startsWith(">ra ")
+                    && Files.readString(out.resolve("c.fa.msk"), UTF_8).startsWith(">rc "));
+            TestRunner.eq(mode + " does not fail because of a stray text file", 0, lastStatus);
+        }
+    }
+
+    // ── A result read back gives the same families and the same figure ──────
+
+    private static void readBack(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("back"));
+        Files.writeString(dir.resolve("g.fa"), ">g\n" + diverged(31) + "\n", UTF_8);
+        Path out = Files.createDirectories(tmp.resolve("back_run"));
+        Path again = Files.createDirectories(tmp.resolve("back_again"));
+        for (String measure : new String[]{"-vector", "-contain"}) {
+            runMain(dir.resolve("g.fa").toString(), measure, "-out=" + out);
+            java.util.List<String> rows = rowsOf(out.resolve("g.fa_1.gff"));
+            TestRunner.ok("the test genome has STRs, single repeats and families " + measure,
+                    rows.stream().anyMatch(r -> r.contains("\tSTR\t")) && rows.stream().anyMatch(r -> r.contains("\tCRP\t4\t")));
+            runMain(out.resolve("g.fa.msk").toString(), "-readmask", measure, "-out=" + again);
+            TestRunner.ok("-readmask reproduces the table of the run " + measure,
+                    rows.equals(rowsOf(again.resolve("g.fa.msk_1.gff"))));
+        }
+
+        // Regression: the length was not found in the table, so every block was drawn at x = 0
+        for (String ssr : new String[]{"-vector", "-nossr"}) {
+            runMain(dir.resolve("g.fa").toString(), ssr, "-out=" + out);
+            runMain(out.resolve("g.fa_1.gff").toString(), "-readgff", "-out=" + again);
+            java.util.List<String> drawn = blocksOf(out.resolve("g.fa.svg"));
+            TestRunner.ok("-readgff redraws the figure of the run " + ssr,
+                    drawn.size() > 10 && drawn.equals(blocksOf(again.resolve("g.fa_1.gff.svg"))));
+        }
+
+        // the number beside a row is the ClusterID of the table
+        java.util.Set<String> ids = new java.util.TreeSet<>();
+        for (String r : rowsOf(out.resolve("g.fa_1.gff"))) {
+            String[] f = r.split("\t");
+            if (f.length > 6 && f[1].equals("CRP")) {
+                ids.add(f[2]);
+            }
+        }
+        java.util.Set<String> labels = new java.util.TreeSet<>();
+        for (String l : Files.readAllLines(out.resolve("g.fa.svg"), UTF_8)) {
+            if (l.contains("class=\"labelSmall\"")) {
+                labels.add(l.replaceAll("<[^>]*>", "").trim());
+            }
+        }
+        TestRunner.ok("figure labels are ClusterIDs", !ids.isEmpty() && ids.equals(labels));
+    }
+
+    private static java.util.List<String> blocksOf(Path svg) throws Exception {
+        return Files.readAllLines(svg, UTF_8).stream()
+                .filter(l -> l.contains("stroke-width=\"") || l.contains("labelSmall\" x"))
+                .map(l -> l.replaceAll(" stroke-width=\"[^\"]*\"", "")).toList();   // the width depends on empty rows
+    }
+
+    // ── -lib: the best entry names the family, not the first acceptable one ─
+
+    private static void library(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("lib"));
+        String element = randomDna(new Random(41), 300);
+        StringBuilder g = new StringBuilder();
+        Random rnd = new Random(42);
+        for (int c = 0; c < 5; c++) {
+            g.append(randomDna(rnd, 250)).append(element);
+        }
+        Files.writeString(dir.resolve("g.fa"), ">g\n" + g + randomDna(rnd, 250) + "\n", UTF_8);
+        String poor = mutate(rnd, element, 0.04);
+        Files.writeString(dir.resolve("lib.ref"), ">poor\n" + poor + "\n>exact\n" + element + "\n", UTF_8);
+        for (String measure : new String[]{"-vector", "-contain"}) {
+            Path out = Files.createDirectories(tmp.resolve("lib" + measure));
+            // the poor entry alone is acceptable, so only a comparison can reject it
+            Files.writeString(dir.resolve("poor.ref"), ">poor\n" + poor + "\n", UTF_8);
+            runMain(dir.resolve("g.fa").toString(), measure, "-lib=" + dir.resolve("poor.ref"), "-out=" + out);
+            boolean acceptable = Files.readString(out.resolve("g.fa_1.gff"), UTF_8).contains("\t1:poor\t");
+            runMain(dir.resolve("g.fa").toString(), measure, "-lib=" + dir.resolve("lib.ref"), "-out=" + out);
+            String table = Files.readString(out.resolve("g.fa_1.gff"), UTF_8);
+            TestRunner.ok("the best library entry names the family " + measure,
+                    acceptable && table.contains("\t2:exact\t") && !table.contains(":poor\t"));
+        }
+    }
+
+    // ── Exit status ─────────────────────────────────────────────────────────
+
+    private static void exitStatus(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("status"));
+        Path good = dir.resolve("g.fa");
+        Files.writeString(good, ">g\n" + withRepeats(51, 3) + "\n", UTF_8);
+        Path notes = dir.resolve("notes.txt");
+        Files.writeString(notes, "Nothing but prose in here, no sequence.\n", UTF_8);
+        String out = "-out=" + Files.createDirectories(tmp.resolve("status_out"));
+
+        TestRunner.eq("a good run exits with 0", 0, status(good.toString(), "-maskonly", out));
+        TestRunner.eq("a folder with a stray text file exits with 0", 0, status(dir.toString(), "-maskonly", out));
+        TestRunner.eq("-help exits with 0", 0, status("-help"));
+        TestRunner.eq("a missing input exits with 1", 1, status(dir.resolve("none.fa").toString()));
+        TestRunner.eq("a file without sequence exits with 1", 1, status(notes.toString(), "-maskonly", out));
+        TestRunner.eq("a missing library exits with 1", 1,
+                status(good.toString(), "-maskonly", "-lib=" + dir.resolve("none.ref"), out));
+        TestRunner.eq("-readgff of something else exits with 1", 1, status(notes.toString(), "-readgff", out));
+
+        Path bad = Files.createDirectories(tmp.resolve("status_bad"));
+        Files.write(bad.resolve("x.fa"), new byte[]{'>', 'x', '\n', (byte) 0xff, (byte) 0xfe});
+        TestRunner.eq("an unreadable file exits with 1", 1, status(bad.resolve("x.fa").toString(), "-maskonly", out));
+        TestRunner.eq("a comparison with nothing to compare exits with 1", 1, status(bad.toString(), "-collate", out));
+        Path list = bad.resolve("list.txt");
+        Files.writeString(list, "none1.msk none2.msk\n", UTF_8);
+        TestRunner.eq("-maskscomp of missing masks exits with 1", 1, status(list.toString(), "-maskscomp", out));
+        TestRunner.eq("a failure does not stick to the next run", 0, status(good.toString(), "-maskonly", out));
+    }
+
+    private static int status(String... args) throws Exception {
+        runMain(args);
+        return lastStatus;
+    }
+
+    /** Several families of diverged copies on both strands, with tandem tracts between and inside them. */
+    private static String diverged(long seed) {
+        Random rnd = new Random(seed);
+        String[] family = new String[5];
+        for (int f = 0; f < family.length; f++) {
+            family[f] = randomDna(rnd, 400) + (f == 0 ? "ca".repeat(40) + randomDna(rnd, 200) : "");
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int c = 0; c < 60; c++) {
+            String copy = mutate(rnd, family[c % family.length], 0.05);
+            sb.append(randomDna(rnd, 150 + rnd.nextInt(200)));
+            sb.append(c % 3 == 0 ? Dna.ComplementDNA(copy) : copy);
+            if (c % 7 == 0) {
+                sb.append("aat".repeat(30));
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String mutate(Random rnd, String s, double rate) {
+        StringBuilder sb = new StringBuilder(s);
+        for (int i = 0; i < sb.length(); i++) {
+            if (rnd.nextDouble() < rate) {
+                sb.setCharAt(i, "acgt".charAt(rnd.nextInt(4)));
+            }
+        }
+        return sb.toString();
+    }
+
     private static java.util.List<String> rowsOf(Path gff) throws Exception {
         return Files.readAllLines(gff, UTF_8).stream().filter(x -> !x.startsWith("#")).toList();
     }
@@ -334,7 +497,7 @@ final class CliTest {
         try {
             System.setOut(cap);
             System.setErr(cap);
-            TotalRepeats.main(args);
+            lastStatus = TotalRepeats.run(args);
         } finally {
             cap.flush();
             System.setOut(oldOut);

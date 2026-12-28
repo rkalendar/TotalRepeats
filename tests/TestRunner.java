@@ -156,6 +156,7 @@ public final class TestRunner {
         guard("LongIntHashMap", LongIntHashMapTest::run);
         guard("LongCountSet", LongCountSetTest::run);
         guard("MaskResult", MaskResultTest::run);
+        guard("MaskingSequence", MaskingSequenceTest::run);
         guard("PangenomeAnalysis", PangenomeAnalysisTest::run);
         guard("FamilyAligner", FamilyAlignerTest::run);
         guard("CLI", CliTest::run);
