@@ -1,6 +1,6 @@
 # TotalRepeats — general information and workflow
 
-*Reference summary derived from the application source code (release 4.4.0), for the manuscript, users and reviewers. The companion figure is `TotalRepeats_workflow.svg`.*
+*Reference summary derived from the application source code (release 4.4.1), for the manuscript, users and reviewers. The companion figure is `TotalRepeats_workflow.svg`.*
 
 ## Overview
 
@@ -80,7 +80,7 @@ The same engine is driven into different workflows by command-line flags:
 |---|---|---|
 | Standard (default) | *(none)* | Mask → cluster → annotate → visualize each record of a file, or each file of a folder. |
 | Mask only | `-maskonly` | Produce the soft-masked FASTA only (skip clustering, annotation, figures). |
-| Pairwise masking | `-amask` | Masking by seed-and-extend pairwise comparison of repeated k-mer occurrences (small inputs). |
+| Pairwise masking | `-amask` | Masking by seed-and-extend pairwise comparison of repeated k-mer occurrences, which masks diverged copies in full. |
 | Comparative | `-collate` / `-joint` / `-combinemask` | Analyse a folder of genomes jointly: per-file reports, a combined report and the pangenome report. `-collate` masks each file on its own; `-joint` uses one shared k-mer table so repeats shared between files are detected; `-combinemask` starts from existing `.msk` files. |
 | Comparative homology | `-homology` | Mask every region homologous within or between the files; what remains is unique (single-copy) sequence. |
 | Re-use precomputed | `-readmask` / `-readgff` | Re-cluster and redraw a soft-masked FASTA, or redraw an annotation table. |
@@ -112,7 +112,7 @@ java -Xms16g -Xmx64g -jar TotalRepeats.jar /data/genomes/<species>/ -collate -ou
 - **Scalability.** K-mers are compact 2-bit codes in a custom open-addressing table; coordinates are 64-bit offsets over a segmented sequence store, so a comparative run may exceed the ~2.1 Gb single-string limit. Memory is controlled through the JVM heap (`-Xmx`).
 - **Determinism.** Multithreaded clustering writes only to private slots and makes the assignments in block order, so the output is byte-identical for any thread count; `-normal` selects a separate single-threaded path with the same result. Pangenome rarefaction is computed exactly, not by random permutation.
 - **Provenance.** Every run prints the release identifier and writes it into the header of every annotation table.
-- **Tests.** A self-contained suite (422 checks, no external dependency) covers the reader, the k-mer tables, the coordinate arithmetic, mask extraction, the pangenome statistics and the command line: `./run-tests.sh`.
+- **Tests.** A self-contained suite (449 checks, no external dependency) covers the reader, the k-mer tables, the coordinate arithmetic, mask extraction, the pangenome statistics and the command line: `./run-tests.sh`.
 
 ---
 *Source: github.com/rkalendar/TotalRepeats. This document was compiled from the application source to accompany the figure and the manuscript.*
