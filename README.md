@@ -91,7 +91,7 @@ In addition, the `-homology` mode inverts the search to report **unique (single-
 | 🔎 **Unique sequence** | `-homology` masks all homologous sequence within and between genomes and keeps what is single-copy; `-extunique` extracts those regions |
 | 📊 **Vector and raster visualization** | PNG and SVG repeat landscapes, annotated maps, and comparative views, with adjustable dimensions (`image=`, `imgx=`) |
 | ⚡ **Deterministic multithreading** | Clustering and annotation run on all cores by default (`-normal` forces one thread) and give **identical, reproducible** output on every run, whatever the thread count |
-| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (490 checks) needs only a JDK |
+| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (517 checks) needs only a JDK |
 | 🏷️ **Provenance** | The release identifier is printed by `-version`, at the start of every run and in the header of every annotation table |
 
 ---
@@ -205,7 +205,7 @@ The script compiles `src/` together with `tests/` and runs `TestRunner`, which p
 each check and exits non-zero if any fails, so it can gate a build or a CI job:
 
 ```
-PASSED  490 checks in 10 s
+PASSED  517 checks in 10 s
 ```
 
 | Suite | Checks | Covers |
@@ -219,13 +219,13 @@ PASSED  490 checks in 10 s
 | `MaskResultTest` | 14 | block extraction, length filtering, STR exclusion, letter-range boundaries |
 | `MaskingSequenceTest` | 7 | exact block ends, also at the end of a sequence, the effect of `gap=`, and agreement with a plain count of both strands for k = 9–21 |
 | `MaskingPairwiseAlignmentSequenceTest` | 19 | the `-amask` masker: exact block ends, inverted and diverged copies in full, extension to both sides, `gap=`, STR exclusion, gap counts, comparison between sequences |
-| `KmerIndexTest` | 12 | the k-mer index of `-contain` against plain set intersections, in both orientations, also with unevenly spread k-mers; distinct k-mers without sorting |
-| `SharedRunsTest` | 17 | the part of a copy that `-contain` finds in the order of the seed: exact, diverged, with insertions and deletions, partial, unrelated; agreement with the plain definition, also when the search stops early, speed on tandem arrays |
-| `SequencesClusteringTest` | 23 | the shared-k-mer screen of the chance floor, the candidate scan with early rejection and `-contain` through its index, each against its plain definition; `-contain` and the default on diverged copies in both orientations, on all threads and on one |
+| `KmerIndexTest` | 22 | the k-mer index of `-contain` against plain set intersections, in both orientations, also with unevenly spread k-mers; distinct k-mers without sorting; blocks that leave the index, the parts of a block, counts above 16 bits |
+| `SharedRunsTest` | 22 | the part of a copy that `-contain` finds in the order of the seed: exact, diverged, with insertions and deletions, partial, unrelated; agreement with the plain definition, also when the search stops early, on both strands of a part of a text; the parts of a block exclude nothing that is covered; speed on tandem arrays and with a long seed |
+| `SequencesClusteringTest` | 24 | the shared-k-mer screen of the chance floor, the candidate scan with early rejection and `-contain` through its index, each against its plain definition; `-contain` and the default on diverged copies in both orientations, on all threads and on one; the table of the families |
 | `PangenomeAnalysisTest` | 111 | core / accessory / unique and tier classification, exact rarefaction checked against brute-force enumeration of genome subsets, Heaps' law on open and closed pangenomes, Jaccard / Bray–Curtis, UPGMA on a hand-solved matrix, presence patterns, copy-number statistics, record-to-file grouping, genomic fluidity and Chao2, bootstrap support against an exact probability and on tied trees, the fast distance, tree and number-formatting code against plain implementations |
 | `PngWriterTest` | 23 | figures read back pixel by pixel at every colour depth, recorded resolution |
 | `FamilyAlignerTest` | 18 | optimal scores checked against brute-force Smith–Waterman, the anchored route, rejection of unrelated sequence, stacking, consensus, coordinates on both strands |
-| `CliTest` | 86 | lenient integer parsing, token-based option parsing, `-pangroup=`, the directory output filter, per-record outputs of a multi-FASTA (including too-short and empty records), `-seqshow` sequences, `-extract` file naming, `-msa` outputs, file names in combined runs, `-amask`, `-readmask` and `-readgff` against the original run, best library match, exit status |
+| `CliTest` | 97 | lenient integer parsing, token-based option parsing, `-pangroup=`, the directory output filter, per-record outputs of a multi-FASTA (including too-short and empty records), `-seqshow` sequences, `-extract` file naming, `-msa` outputs, file names in combined runs, `-amask`, `-readmask` and `-readgff` against the original run, best library match, exit status |
 
 A second script, `tools/golden-check.sh`, runs every file-writing mode over deterministic generated genomes and reduces the outputs to a checksum list, so that a refactor can be proven to change no output.
 
@@ -307,12 +307,12 @@ When working with large genomes, allocate additional heap memory using JVM flags
 | `-seqshow` | Include repeat sequences in the annotation table | Off |
 | `-msa` (or `-msa=N`) | Align the copies of every family to its seed; write one aligned FASTA per family and the family consensus sequences. `-msa` uses up to 500 longest copies, `-msa=N` the N longest, `-msa=0` all (see [`-msa`](#-msa--family-alignments-and-consensus-sequences)) | Off |
 | `-nossr` | Disable short tandem repeat (STR/SSR) detection | On (detection enabled) |
-| `-maskonly` | Generate only the masked FASTA (skip clustering/annotation) | Off |
+| `-maskonly` | Generate only the masked FASTA (skip clustering/annotation). Also with `-collate` and `-joint`; with `-joint` the files are masked by their shared k-mer table | Off |
 | `-normal` | Use single-threaded clustering (multithreaded is the default) | Off |
-| `-vector` | The default measure: the k-mers that blocks share and their order. Groups size-disparate homologous blocks (a short element within a longer one), diverged copies and reverse-complement copies. Builds a k-mer index costing ~8 bytes per distinct k-mer per block; above 2.1 billion k-mers the 4-mer composition is compared instead. See [Clustering measures](#clustering-measures) | Default measure |
+| `-vector` | The default measure: the k-mers that blocks share and their order. Groups size-disparate homologous blocks (a short element within a longer one), diverged copies and reverse-complement copies. Builds a k-mer index costing ~4 bytes per distinct k-mer per block; above 2.1 billion k-mers the 4-mer composition is compared instead. See [Clustering measures](#clustering-measures) | Default measure |
 | `-contain` | The same measure and the same families, but by k-mers whatever their number, which is slow above 2.1 billion. No effect in `-homology`. See [Clustering measures](#clustering-measures) | Not selected |
 | `-help` | Show the usage guide and exit (aliases: `--help`, `-h`, `-?`, `/?`, `/h`, `/help`, and others — see [Basic Syntax](#basic-syntax)) | — |
-| `-version` | Print the release identifier (e.g. `TotalRepeats 4.7.0`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
+| `-version` | Print the release identifier (e.g. `TotalRepeats 4.8.0`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
 
 `-vector` and `-contain` are mutually exclusive; if both are supplied, `-contain` takes precedence. The leading dash is optional and names are case-insensitive: `-kmer=19`, `kmer=19` and `--KMER=19` are equivalent.
 
@@ -482,7 +482,7 @@ Ported from [GeneDistance](https://github.com/rkalendar/GeneDistance). Because i
 - The share of common k-mers must in any case stand five standard deviations above its own chance level, which keeps chance matches out of the 10⁵–10⁶ candidate tests of a large run.
 - **Diverged copies.** Substitutions destroy most k-mers of a copy: at 14 % difference only one 11-mer of five is left, so the share alone would reject it. A block that stands above chance is therefore also accepted when at least half of its *bases* lie in runs of k-mers that the seed holds in the same order and at the same spacing, at most 100 bp apart. An insertion or deletion only starts another run. Chance k-mers do not line up in this way. Pairs with less than 2 % of the k-mers in common beyond chance are not looked at.
 - The k-mers of all blocks are kept in one sorted index, so a seed is compared only with the blocks that share a k-mer with it.
-- Costs roughly 8 bytes per distinct k-mer per block, so give the JVM enough heap (`-Xmx`) for large combined runs. *Arabidopsis* chromosome 4 and *Nomada* chromosome 10 complete with `-Xmx200m`.
+- Costs roughly 4 bytes per distinct k-mer per block, so give the JVM enough heap (`-Xmx`) for large combined runs. *Arabidopsis* chromosome 4 and *Nomada* chromosome 10 complete with `-Xmx200m`.
 
 #### The two flags
 
@@ -586,7 +586,7 @@ The gain grows with the sequence. Human chromosome 3 (198 Mb, 211,100 blocks) ta
 | More than 2.1 billion k-mers in the repeats, when time does not matter | `-contain` |
 | Divergence ≳19% | Neither; reduce `kmer=` so that detection recovers the copies first |
 
-The k-mer index needs heap, ~8 bytes per distinct k-mer per block.
+The k-mer index needs heap, ~4 bytes per distinct k-mer per block.
 
 **Limitations.** These are simulated sequences with uniform substitution and random spacers; real repeats also carry insertions and deletions, nesting and variable copy length, none of which is modelled here. Times were measured on one genome per condition and on one 4-core machine. The five runs of a condition differed by up to 14% in total time. The precision estimate is conservative, since blocks covering slightly offset regions of the same element are scored as non-homologous, so the reported values are lower bounds. Absolute recall depends on how heavily masking fragments an element, and is therefore a property of the detection stage as much as of the clustering measure.
 
@@ -1104,13 +1104,13 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 If you use TotalRepeats in your research, please cite the software release you used. The release identifier is printed by `-version` and written into the header of every annotation table, so the version behind any result can always be recovered from the output itself. Machine-readable metadata are in [`CITATION.cff`](CITATION.cff) and [`.zenodo.json`](.zenodo.json).
 
-> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.7.0) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
+> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.8.0) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
 
 ```bibtex
 @software{Kalendar_TotalRepeats_2026,
   author  = {Kalendar, Ruslan},
   title   = {{TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families}},
-  version = {4.7.0},
+  version = {4.8.0},
   year    = {2026},
   url     = {https://github.com/rkalendar/TotalRepeats},
   doi     = {10.5281/zenodo.23729460},
