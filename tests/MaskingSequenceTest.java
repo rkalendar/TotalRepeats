@@ -20,8 +20,6 @@ final class MaskingSequenceTest {
         String s = dna(rnd, 300) + "a" + a + "c" + dna(rnd, 300) + "g" + a + "t" + dna(rnd, 300);
         TestRunner.eq("a repeat is reported from its first to its last base",
                 new int[]{301, 100, 703, 100}, mask(s, 2 * K));
-        TestRunner.eq("the pairwise masker does not run past the repeat either", 0,
-                overrun(new MaskingPairwiseAlignmentSequence().mask(s, K, MIN), 401, 803));
 
         // a repeat that ends with the sequence
         String tail = dna(rnd, 300) + "a" + a + "c" + dna(rnd, 300) + "g" + a;
@@ -110,16 +108,6 @@ final class MaskingSequenceTest {
 
     private static int[] mask(String s, int gap) {
         return new MaskingSequence().mask(s, new byte[s.length()], K, MIN, gap);
-    }
-
-    /** Blocks ending more than the 4 bases of mismatch tolerance after the true ends. */
-    private static int overrun(int[] blocks, int end1, int end2) {
-        int bad = (blocks.length == 4) ? 0 : 1;
-        for (int i = 0; i + 1 < blocks.length; i += 2) {
-            int end = blocks[i] + blocks[i + 1];
-            bad += (end - (i == 0 ? end1 : end2) > 4) ? 1 : 0;
-        }
-        return bad;
     }
 
     private static String dna(Random rnd, int n) {

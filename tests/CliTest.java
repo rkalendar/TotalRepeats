@@ -38,6 +38,7 @@ final class CliTest {
             combinedNames(tmp);
             readBack(tmp);
             library(tmp);
+            pairwise(tmp);
             exitStatus(tmp);
         } finally {
             deleteTree(tmp);
@@ -277,6 +278,61 @@ final class CliTest {
                     && Files.readString(out.resolve("c.fa.msk"), UTF_8).startsWith(">rc "));
             TestRunner.eq(mode + " does not fail because of a stray text file", 0, lastStatus);
         }
+    }
+
+    // ── -amask: the same rules and reports as the default masker ────────────
+
+    private static void pairwise(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("amask"));
+        Random rnd = new Random(41);
+        String str = randomDna(rnd, 600) + "ca".repeat(100) + randomDna(rnd, 300) + "n".repeat(50) + randomDna(rnd, 300);
+        Files.writeString(dir.resolve("s.fa"), ">s\n" + str + "\n", UTF_8);
+        String log = runMain(dir.resolve("s.fa").toString(), "-amask", "-out=" + dir);
+        java.util.List<String> rows = rowsOf(dir.resolve("s.fa_1.gff"));
+        TestRunner.ok("-amask reports an STR once", rows.stream().anyMatch(r -> r.contains("\tSTR\t"))
+                && rows.stream().noneMatch(r -> r.contains("\tUCRP\t")));
+        TestRunner.ok("-amask counts gap bases exactly", log.contains("Sequence gap (bp)=50 "));
+
+        Files.writeString(dir.resolve("g.fa"), ">g\n" + diverged(43) + "\n", UTF_8);
+        log = runMain(dir.resolve("g.fa").toString(), "-amask", "-out=" + dir);
+        String head = Files.readString(dir.resolve("g.fa.msk"), UTF_8).lines().findFirst().orElse("");
+        String shown = log.lines().filter(x -> x.startsWith("Sequence coverage by repeats=")).findFirst().orElse("?");
+        TestRunner.ok("the mask header gives the coverage that was printed",
+                head.replace(" ", "").contains(shown.substring(shown.indexOf('=') + 1)));
+        Path again = Files.createDirectories(tmp.resolve("amask_again"));
+        runMain(dir.resolve("g.fa.msk").toString(), "-readmask", "-out=" + again);
+        TestRunner.ok("-readmask reproduces the table of an -amask run",
+                rowsOf(dir.resolve("g.fa_1.gff")).equals(rowsOf(again.resolve("g.fa.msk_1.gff"))));
+
+        // Regression: -amask was silently ignored in the combined modes. The two genomes
+        // hold one diverged copy each, so only a comparison between them finds it all.
+        Path two = Files.createDirectories(tmp.resolve("amask_two"));
+        String element = randomDna(rnd, 1500);
+        Files.writeString(two.resolve("a.fa"), ">a\n" + randomDna(rnd, 500) + element + randomDna(rnd, 500) + "\n", UTF_8);
+        Files.writeString(two.resolve("b.fa"), ">b\n" + randomDna(rnd, 500) + mutate(rnd, element, 0.12) + randomDna(rnd, 500)
+                + "\n", UTF_8);
+        for (String mode : new String[]{"-joint", "-homology"}) {
+            Path out = Files.createDirectories(tmp.resolve("amask_two" + mode));
+            runMain(two.toString(), mode, "-out=" + out);
+            long plain = lowerCase(out.resolve("a.fa.msk"));
+            runMain(two.toString(), mode, "-amask", "-out=" + out);
+            long pairs = lowerCase(out.resolve("a.fa.msk"));
+            TestRunner.ok(mode + " -amask masks the diverged copy in full: " + plain + " -> " + pairs,
+                    pairs > 1350 && pairs < 1560 && plain < 1000);
+        }
+        TestRunner.ok("-amask warns in a mode that does not mask",
+                runMain(dir.resolve("g.fa.msk").toString(), "-readmask", "-amask", "-out=" + again).contains("-amask has no effect"));
+        String g = dir.resolve("g.fa").toString();
+        TestRunner.ok("-amask warns together with -contain",
+                runMain(g, "-amask", "-contain", "-out=" + again).contains("Warning: -amask with -contain"));
+        TestRunner.ok("but not when nothing is clustered, nor without -contain",
+                !runMain(g, "-amask", "-contain", "-maskonly", "-out=" + again).contains("Warning")
+                && !runMain(g, "-amask", "-out=" + again).contains("Warning"));
+    }
+
+    private static long lowerCase(Path msk) throws Exception {
+        return Files.readString(msk, UTF_8).lines().filter(x -> !x.startsWith(">"))
+                .flatMapToInt(String::chars).filter(Character::isLowerCase).count();
     }
 
     // ── A result read back gives the same families and the same figure ──────
