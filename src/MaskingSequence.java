@@ -22,7 +22,7 @@ import java.util.List;
  * <p>The pass is a single streaming scan (no threads); the work that
  * is parallelised in TotalRepeats is the clustering and library annotation.
  */
-public class MaskingSequence {
+public class MaskingSequence implements RepeatMasker {
 
     private long gapsLen = 0;
     private long repeatsLen = 0;
@@ -44,7 +44,7 @@ public class MaskingSequence {
     /**
      * Mask repeat regions in a single sequence.
      *
-     * @param seq DNA sequence (A/C/G/T/N, any case)
+     * @param seq DNA sequence (a/c/g/t/n; lower case, as FastaReader delivers it)
      * @param ssrmsk per-base SSR mask; positions where ssrmsk[i] != 0 are
      * excluded from coverage marking
      * @param kmer k-mer length
@@ -52,6 +52,7 @@ public class MaskingSequence {
      * @param gap largest number of uncovered bases bridged between two runs
      * @return flat array of [start₀, len₀, start₁, len₁, …]
      */
+    @Override
     public int[] mask(String seq, byte[] ssrmsk, int kmer, int minLenSeq, int gap) {
         if (kmer > LongCountSet.MAX_KMER) {
             throw new IllegalArgumentException(
@@ -109,6 +110,7 @@ public class MaskingSequence {
      * @param gap       largest number of uncovered bases bridged between two runs
      * @return flat GLOBAL array [start0, len0, start1, len1, …] (long)
      */
+    @Override
     public long[] maskCombined(String[] seqs, byte[][] ssrmsk, int kmer, int minLenSeq, int gap) {
         if (kmer > LongCountSet.MAX_KMER) {
             throw new IllegalArgumentException(
@@ -178,10 +180,12 @@ public class MaskingSequence {
         return result;
     }
 
+    @Override
     public long gapsLength() {
         return gapsLen;
     }
 
+    @Override
     public long repeatLength() {
         return repeatsLen;
     }

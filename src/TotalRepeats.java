@@ -19,7 +19,7 @@ public class TotalRepeats {
     /** Release identifier, printed by -version, in the help header, at the start of
      *  every run and in the header of every annotation table, so that any output
      *  file can be traced to the build that produced it. */
-    public static final String VERSION = "4.4.0";
+    public static final String VERSION = "4.4.1";
 
     /** Boolean mode flags, canonical form: leading dashes stripped, lowercased. */
     private static final Set<String> KNOWN_FLAGS = Set.of(
@@ -212,6 +212,12 @@ public class TotalRepeats {
             if (flagSet.contains("seqshow")) {
                 seqshow = true;
             }
+            if (amask && (readmask || extupmask || readgff || extract || maskfiles || combine == 3)) {
+                System.err.println("Warning: -amask has no effect here: this mode does not mask sequences");
+            } else if (amask && clusterMode == SequencesClustering.MODE_CONTAIN && !maskonly && combine != 4) {
+                System.err.println("Warning: -amask with -contain leaves most diverged copies ungrouped: they are masked in full,"
+                        + " and a whole diverged copy shares too few k-mers for -contain. Use -vector (the default) with -amask");
+            }
             // -msa / -msa=N: align the copies of every family to its seed after clustering.
             int msa = -1;                  // -1 = off, 0 = every copy, N = the N longest copies
             if (opts.containsKey("msa")) {
@@ -286,7 +292,7 @@ public class TotalRepeats {
                     }
 
                     if (combine > 0) {
-                        TotalRepeatsCombinedResult(combine, reffile, filelist, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, fastclustering, clusterMode, msa, ssrdetect, outdir, panByFile);
+                        TotalRepeatsCombinedResult(combine, reffile, filelist, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, amask, fastclustering, clusterMode, msa, ssrdetect, outdir, panByFile);
                         return;
                     }
 
@@ -472,7 +478,8 @@ public class TotalRepeats {
             "  -maskonly            Generate the soft-masked FASTA only; skip clustering, annotation",
             "                       and figures (uses the least memory)",
             "  -amask               Mask by seed-and-extend pairwise comparison of repeated k-mer",
-            "                       occurrences instead of k-mer coverage (slower; small inputs)",
+            "                       occurrences instead of k-mer coverage: diverged copies are",
+            "                       masked in full (slower). Also with -collate, -joint, -homology",
             "  -seqshow             Write each repeat's sequence into the annotation table (default: off)",
             "  -msa, -msa=<int>     Align the copies of every repeat family to its seed (the longest",
             "                       copy) and write one aligned FASTA per family, <output>_msa/",
@@ -651,7 +658,7 @@ public class TotalRepeats {
 
     private static void TotalRepeatsCombinedResult(int combine, String reffile, String[] filelist,
             int kmer, int seqlen, int gap, int flanksshow, int imgx, boolean seqshow,
-            int width, int hight, boolean fst, int clusterMode, int msa, boolean ssr, String outdir,
+            int width, int hight, boolean amask, boolean fst, int clusterMode, int msa, boolean ssr, String outdir,
             boolean panByFile) throws IOException {
 
         long startTime = System.nanoTime();
@@ -745,6 +752,7 @@ public class TotalRepeats {
         s2.SetFlanks(flanksshow);
         s2.SetFileNames(fnms);
         s2.SetReportFile(combinedFile);
+        s2.SetPairwiseMask(amask);
         s2.SetSSRdetection(ssr);
         s2.SetClusterMode(clusterMode);
         s2.SetFamilyAlignment(msa);
@@ -824,6 +832,7 @@ public class TotalRepeats {
             );
             s2.SetRepeatLen(kmer, seqlen, gap);
             s2.SetMaskGenerate(maskonly);
+            s2.SetPairwiseMask(amask);
             s2.SetShowSeq(seqshow);
             s2.SetSSRdetection(ssr);
             s2.SetClusterMode(clusterMode);
@@ -844,11 +853,7 @@ public class TotalRepeats {
                 System.out.println("Reference file=" + reffile);
             }
 
-            if (amask) {
-                s2.RunAlignmentMask(imgx, fst);
-            } else {
-                s2.Run(imgx, fst);
-            }
+            s2.Run(imgx, fst);
 
             long duration = (System.nanoTime() - startTime) / 1_000_000_000;
             System.out.println("Total duration: " + duration + " seconds\n");

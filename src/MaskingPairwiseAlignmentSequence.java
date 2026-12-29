@@ -1,418 +1,321 @@
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
-import java.util.List;
 
 /**
- * The {@code -amask} masker: seed-and-extend pairwise comparison instead of
- * k-mer coverage. Every k-mer that occurs more than once (on either strand) is
- * a seed; each pair of its occurrences is extended ungapped in both sequences
- * until more than three consecutive mismatches, and extensions longer than the
- * minimum block length are masked on both copies (a reverse-complement copy is
- * mapped back to forward coordinates). Small gaps between masked runs are then
- * bridged. This is the alignment-like counterpart of {@link MaskingSequence};
- * it is quadratic in the number of occurrences of a k-mer, so it suits small
- * inputs and is not the default.
+ * The {@code -amask} masker: seed-and-extend pairwise comparison instead of k-mer
+ * coverage. Every k-mer that occurs more than once, on either strand, is a seed. A pair of
+ * its occurrences is extended without gaps in both directions, and when the matching
+ * stretch is longer than the minimum block length it is masked on both copies. Diverged
+ * copies, which share only scattered k-mers, are therefore masked in full, where
+ * {@link MaskingSequence} sees the shared k-mers alone.
  *
- * <p>Usage:
- * <pre>
- *   MaskingPairwiseAlignmentSequence masker = new MaskingPairwiseAlignmentSequence();
- *   int[] regions = masker.mask(sequence, kmerSize, minBlockLen);
- *   // regions is a flat [start, length, start, length, ...] array of masked blocks
- * </pre>
+ * <p>An extension ends at the fourth mismatch that is not separated from the previous ones
+ * by two matches in a row, or at the end of the sequence. It is then cut back to where the
+ * score (match +1, mismatch -2) was highest, so that a block does not run on into bases
+ * that agree by chance.
+ *
+ * <p>An occurrence is compared with the others until one of them masks it, so the work
+ * depends on the number of occurrences still unmasked rather than on all their pairs. It
+ * remains quadratic for a k-mer whose copies match over less than the minimum length.
  */
-public class MaskingPairwiseAlignmentSequence {
+public class MaskingPairwiseAlignmentSequence implements RepeatMasker {
 
-    private byte[] mask;
-    private long noGapsLen = 0;
+    /** Codes of {@link Tables#dx2}: 0..3 are bases and {@code b ^ 1} is the complement of b. */
+    private static final byte GAP = 4;
+    /** Stands before, between and after the sequences; no extension passes it. */
+    private static final byte EDGE = 5;
+    private static final int MISMATCHES = 3;
+    private static final int MISMATCH_COST = 2;
+
+    private long gapsLen = 0;
     private long repeatsLen = 0;
 
-    // -------------------------------------------------------------------------
-    // Public API
-    // -------------------------------------------------------------------------
+    /** Whether {@link #maskCombined} can take sequences of this total length: they share one array. */
+    static boolean fits(long totalLength, int sequences) {
+        return totalLength + sequences + 1 <= Integer.MAX_VALUE - 8;
+    }
 
-    /**
-     * Identifies repeated blocks in {@code seq} and returns them as a flat
-     * {@code [start0, len0, start1, len1, ...]} array.
-     *
-     * @param seq       the DNA sequence (A/C/G/T/N)
-     * @param kmer      k-mer length used for repeat detection
-     * @param minLenSeq minimum block length to include in the result
-     * @return flat array of (start, length) pairs for each masked block
-     */
-    public int[] mask(String seq, int kmer, int minLenSeq) {
-        mask = maskingL(seq, kmer, minLenSeq);
-        int n = mask.length;
+    @Override
+    public int[] mask(String seq, byte[] ssrmsk, int kmer, int minLenSeq, int gap) {
+        long[] blocks = maskCombined(new String[]{seq}, new byte[][]{ssrmsk}, kmer, minLenSeq, gap);
+        int[] out = new int[blocks.length];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = (int) blocks[i];
+        }
+        return out;
+    }
 
-        List<int[]> blocks = new ArrayList<>();
+    @Override
+    public long[] maskCombined(String[] seqs, byte[][] ssrmsk, int kmer, int minLenSeq, int gap) {
+        if (kmer < 1 || kmer > LongCountSet.MAX_KMER) {
+            throw new IllegalArgumentException("-amask requires a k-mer of 1 to " + LongCountSet.MAX_KMER);
+        }
+        long total = 0;
+        for (String s : seqs) {
+            total += s.length();
+        }
+        if (!fits(total, seqs.length)) {
+            throw new IllegalArgumentException("-amask cannot compare more than 2.1 Gb at once");
+        }
 
-        int i = 0;
-        while (i < n) {
-            if (mask[i] == 1) {
-                int start = i;
-
-                // Advance i to the end of this run of 1s.
-                while (i < n && mask[i] == 1) {
-                    i++;
+        // EDGE seq0 EDGE seq1 EDGE ...; str marks the STR bases in the same coordinates
+        final byte[] b = new byte[(int) total + seqs.length + 1];
+        final boolean[] str = new boolean[b.length];
+        b[0] = EDGE;
+        gapsLen = 0;
+        int at = 1;
+        for (int c = 0; c < seqs.length; c++) {
+            for (int i = 0, n = seqs[c].length(); i < n; i++, at++) {
+                b[at] = Tables.dx2[seqs[c].charAt(i)];
+                str[at] = ssrmsk[c][i] != 0;
+                if (b[at] == GAP) {
+                    gapsLen++;
                 }
-                int end = i - 1;                   // inclusive end of the run
-                int runLen = end - start + 1;       // replaces redundant highCount
-
-                if (runLen > kmer) {
-                    int seqStart = start;
-                    int seqEnd   = end;   // the mask marks whole matches, so the run end is exact
-
-                    if (blocks.isEmpty() || blocks.get(blocks.size() - 1)[1] < seqStart) {
-                        blocks.add(new int[]{seqStart, seqEnd});
-                    } else {
-                        // Extend the last block instead of adding a new one.
-                        int[] prev = blocks.get(blocks.size() - 1);
-                        prev[1] = Math.max(prev[1], seqEnd);
-                    }
-                }
-            } else {
-                i++;
             }
+            b[at++] = EDGE;
         }
 
-        int totalLen = 0;
-        List<int[]> filtered = new ArrayList<>();
-        for (int[] block : blocks) {
-            int start  = block[0];
-            int end    = block[1];
-            int length = end - start + 1;
-            if (length > minLenSeq) {
-                filtered.add(new int[]{start, length});
-                totalLen += length;
-            }
+        final boolean[] masked = new boolean[b.length];
+        maskPairs(b, str, masked, kmer, minLenSeq);
+
+        repeatsLen = 0;
+        Blocks blocks = new Blocks();
+        at = 1;
+        long offset = 0;
+        for (String s : seqs) {
+            addBlocks(blocks, masked, str, at, s.length(), offset, minLenSeq, gap);
+            at += s.length() + 1;
+            offset += s.length();
         }
-        this.repeatsLen = totalLen;
-
-        int[] result = new int[filtered.size() * 2];
-        int idx = 0;
-        for (int[] block : filtered) {
-            result[idx++] = block[0];
-            result[idx++] = block[1];
-        }
-        return result;
+        return Arrays.copyOf(blocks.data, blocks.size);
     }
 
-    /** Returns the number of gap-free positions seen during the last {@link #mask} call.
-     * @return  */
-    public long noGapsLength() {
-        return noGapsLen;
+    @Override
+    public long gapsLength() {
+        return gapsLen;
     }
 
-    /** Returns the raw byte mask produced by the last {@link #mask} call.
-     * @return  */
-    public byte[] getByteMask() {
-        return mask;
-    }
-
-    /** Returns the total length of detected repeat regions from the last {@link #mask} call.
-     * @return  */
+    @Override
     public long repeatLength() {
         return repeatsLen;
     }
 
-    // -------------------------------------------------------------------------
-    // Core masking (fast 2-bit k-mer path)
-    // -------------------------------------------------------------------------
+    // ── Seeds ───────────────────────────────────────────────────────────────
 
-    /**
-     * Builds a per-position mask array where {@code 1} marks positions that
-     * belong to a repeated region.
-     *
-     * <p>Implementation notes:
-     * <ul>
-     *   <li>Uses 2-bit encoding (A=0, C=1, G=2, T=3, N/gap=4) — no String substrings.</li>
-     *   <li>{@code HashMap<Long,int[]>}: {@code entry[0]} = count (negated while being marked);
-     *       {@code entry[1]} = rolling index into the position array {@code u[]}.</li>
-     *   <li>Layout: {@code b[0..l-1]} forward, {@code b[l]=4} sentinel,
-     *       {@code b[l+1..l+l]} reverse complement.</li>
-     * </ul>
-     */
-    private byte[] maskingL(String seq, int kmer, int minLenBlock) {
-        if (seq == null || kmer <= 0 || minLenBlock <= 0) {
-            return new byte[0];
-        }
-        final int l = seq.length();
-        if (l == 0 || l < kmer) {
-            return new byte[l];
-        }
+    /** Receives every gap-free k-mer: its first base, its canonical code and its strand. */
+    private interface Site {
 
-        final int g = l + l + 1;
-        final byte[] msk = new byte[g];
-
-        // Build the combined forward + sentinel + reverse-complement code array.
-        byte[] b = seq.getBytes();          // ASCII A/C/G/T/N
-        for (int i = 0; i < l; i++) {
-            b[i] = Tables.dx2[b[i]];       // 0..4
-        }
-        b = Arrays.copyOf(b, g);
-        b[l] = 4;                           // sentinel (N/gap)
-        for (int i = 1; i <= l; i++) {
-            b[l + i] = Tables.cdnat2[b[l - i]];
-        }
-
-        final long keyMask = (kmer == 32) ? -1L : ((1L << (2 * kmer)) - 1L);
-
-        // ---- Pass 1: count all valid k-mers on both strands ----
-        HashMap<Long, int[]> km = new HashMap<>(Math.min(l, 1 << 20));
-        noGapsLen = kmer - 1;
-
-        countKmers(b, 0, l, kmer, keyMask, km, true /* track noGapsLen */);
-        countKmers(b, l + 1, l, kmer, keyMask, km, false);
-
-        // ---- Pass 2: mark repeated k-mers and tally buckets ----
-        int distinct = 0, total = 0;
-
-        distinct += markRepeated(b, 0,     l, kmer, keyMask, km);
-        distinct += markRepeated(b, l + 1, l, kmer, keyMask, km);
-
-        // Recount total after marking (signs were flipped; restore temporarily).
-        for (int[] v : km.values()) {
-            if (v[0] < 0) {
-                total += -v[0];
-            }
-        }
-
-        if (total == 0 || distinct == 0) {
-            return Arrays.copyOf(msk, l);
-        }
-
-        // ---- Pass 3: collect occurrence positions into bucket arrays ----
-        int[] u   = new int[total + 1];          // u[0] = number of distinct buckets used
-        int[][] x1 = new int[distinct + 1][2];   // x1[i] = {count, startIndexInU}
-        int z = 1, t = 0;
-
-        int[] tz;
-        tz = collectPositions(b, 0,     l, kmer, keyMask, km, u, x1, z, t);
-        t = tz[0]; z = tz[1];
-        tz = collectPositions(b, l + 1, l, kmer, keyMask, km, u, x1, z, t);
-        t = tz[0];
-
-        if (t == 0) {
-            return Arrays.copyOf(msk, l);
-        }
-
-        // ---- Pass 4: pairwise extension within each k-mer bucket ----
-        for (int bi = 1; bi <= t; bi++) {
-            int count = x1[bi][0];
-            int start = x1[bi][1];
-            for (int a = 1; a <= count; a++) {
-                int x = u[start + a - 1];
-                for (int bpos = a + 1; bpos <= count; bpos++) {
-                    int y = u[start + bpos - 1];
-                    if (msk[x] != 0 || msk[y] != 0) {
-                        continue;
-                    }
-                    int h = extendBlock(b, l, g, x, y, kmer);
-                    if (h > minLenBlock) {
-                        for (int r = 0; r < h; r++) {
-                            msk[x + r] = 1;
-                            if (y < l) {
-                                msk[y + r] = 1;
-                            } else {
-                                msk[l - y + l - r] = 1;  // map RC position back to forward
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // ---- Pass 5: fill small internal gaps within masked blocks ----
-        fillGaps(msk, l, minLenBlock);
-
-        return Arrays.copyOf(msk, l);
+        /** strand: 1 = the canonical code is the k-mer itself, -1 = its reverse complement, 0 = both. */
+        void at(int start, long code, int strand);
     }
 
-    // -------------------------------------------------------------------------
-    // Private helpers
-    // -------------------------------------------------------------------------
-
-    /**
-     * Scans a segment of {@code b} and increments the k-mer count for each
-     * valid (gap-free) k-mer window found.
-     *
-     * @param b           the encoded sequence array
-     * @param offset      start index in {@code b} for this strand
-     * @param len         number of positions to scan (= sequence length {@code l})
-     * @param kmer        k-mer length
-     * @param keyMask     bitmask for the rolling key
-     * @param km          the k-mer count map to update
-     * @param trackGaps   if {@code true}, increment {@link #noGapsLen} for each valid window
-     */
-    private void countKmers(byte[] b, int offset, int len, int kmer, long keyMask,
-                             HashMap<Long, int[]> km, boolean trackGaps) {
+    private static void scan(byte[] b, int kmer, Site site) {
+        final long mask = (1L << (2 * kmer)) - 1;
+        final int top = 2 * (kmer - 1);
+        long f = 0, r = 0;
         int valid = 0;
-        long key  = 0;
-        for (int i = 0; i < len; i++) {
-            int c = b[offset + i];
-            if (c < 4) {
-                key = ((key << 2) | c) & keyMask;
-                if (++valid >= kmer) {
-                    if (trackGaps) noGapsLen++;
-                    int[] v = km.get(key);
-                    if (v == null) {
-                        km.put(key, new int[]{1, 0});
-                    } else {
-                        v[0]++;
-                    }
-                }
-            } else {
+        for (int i = 0; i < b.length; i++) {
+            if (b[i] >= GAP) {
                 valid = 0;
-                key   = 0;
+                continue;
+            }
+            f = ((f << 2) | b[i]) & mask;
+            r = (r >>> 2) | ((long) (b[i] ^ 1) << top);
+            if (++valid >= kmer) {
+                site.at(i - kmer + 1, Math.min(f, r), Long.compare(r, f));
             }
         }
     }
 
-    /**
-     * Scans a strand and negates counts of k-mers that appear more than once,
-     * so they can be identified as repeated in later passes.
-     *
-     * @return the number of distinct repeated k-mers found on this strand
-     */
-    private int markRepeated(byte[] b, int offset, int len, int kmer, long keyMask,
-                              HashMap<Long, int[]> km) {
-        int valid    = 0;
-        long key     = 0;
-        int distinct = 0;
-        for (int i = 0; i < len; i++) {
-            int c = b[offset + i];
-            if (c < 4) {
-                key = ((key << 2) | c) & keyMask;
-                if (++valid >= kmer) {
-                    int[] v = km.get(key);
-                    if (v != null && v[0] > 1) {
-                        distinct++;
-                        v[0] = -v[0];   // negate to mark as "seen"
+    /** Masks every pair of similar stretches around the occurrences of a repeated k-mer. */
+    private static void maskPairs(byte[] b, boolean[] str, boolean[] masked, int kmer, int minLen) {
+        LongCountSet counts = LongCountSet.withExpectedKeys(Math.min(b.length, 1L << (2 * kmer)));
+        // an occurrence within an STR is no seed: its bases belong to no block
+        scan(b, kmer, (p, code, strand) -> {
+            if (!(str[p] && str[p + kmer - 1])) {
+                counts.incrementCapped(code, 2);
+                if (strand == 0) {
+                    counts.incrementCapped(code, 2);    // a palindrome pairs with itself
+                }
+            }
+        });
+        counts.retainAtLeast(2);
+        if (counts.isEmpty()) {
+            return;
+        }
+
+        // Occurrences grouped by k-mer, the k-mers numbered from 1 in order of appearance:
+        // those of k-mer id are site[first[id] .. first[id + 1]), a reverse one as ~start.
+        final LongIntHashMap ids = LongIntHashMap.withExpectedKeys(counts.size());
+        final int[] first = new int[counts.size() + 2];
+        scan(b, kmer, (p, code, strand) -> {
+            if (!(str[p] && str[p + kmer - 1]) && counts.get(code) >= 2) {
+                int id = ids.get(code);
+                if (id == LongIntHashMap.NO_VALUE) {
+                    id = ids.size() + 1;
+                    ids.put(code, id);
+                }
+                first[id + 1]++;
+            }
+        });
+        for (int id = 1; id < first.length; id++) {
+            first[id] += first[id - 1];
+        }
+        final int[] site = new int[first[first.length - 1]];
+        final int[] next = first.clone();
+        scan(b, kmer, (p, code, strand) -> {
+            if (!(str[p] && str[p + kmer - 1]) && counts.get(code) >= 2) {
+                site[next[ids.get(code)]++] = strand < 0 ? ~p : p;
+            }
+        });
+
+        Pairs pairs = new Pairs(b, masked, kmer, minLen);
+        for (int id = 1; id + 1 < first.length; id++) {
+            pairs.compare(site, first[id], first[id + 1]);
+        }
+    }
+
+    // ── Extension ───────────────────────────────────────────────────────────
+
+    private static final class Pairs {
+
+        private final byte[] b;
+        private final boolean[] masked;
+        private final int kmer;
+        private final int minLen;
+
+        Pairs(byte[] b, boolean[] masked, int kmer, int minLen) {
+            this.b = b;
+            this.masked = masked;
+            this.kmer = kmer;
+            this.minLen = minLen;
+        }
+
+        /** Compares every occurrence of one k-mer with the others until one of them masks it. */
+        void compare(int[] site, int from, int to) {
+            boolean palindrome = isPalindrome(start(site[from]));
+            for (int i = from; i < to; i++) {
+                int p = start(site[i]);
+                if (isMasked(p)) {
+                    continue;
+                }
+                boolean done = palindrome && maskPair(p, p, true);
+                for (int n = 1; n < to - from && !done; n++) {
+                    int j = i + n < to ? i + n : i + n - (to - from);
+                    int q = start(site[j]);
+                    if (j < i && !isMasked(q)) {
+                        continue;                   // was compared with this one, without success
                     }
+                    done = maskPair(p, q, (site[i] ^ site[j]) < 0) || (palindrome && maskPair(p, q, true));
                 }
-            } else {
-                valid = 0;
-                key   = 0;
             }
         }
-        return distinct;
-    }
 
-    /**
-     * Collects the starting positions of each occurrence of every repeated k-mer
-     * into the shared {@code u[]} position array, and registers bucket metadata
-     * in {@code x1[]}.
-     *
-     * <p>The window-start position stored in {@code u[]} is {@code offset + i + 1 - kmer},
-     * which correctly gives the first index of the k-mer regardless of strand.
-     *
-     * @return {@code int[]{t, z}} — updated bucket count and next free slot in {@code u[]}
-     */
-    private int[] collectPositions(byte[] b, int offset, int len, int kmer, long keyMask,
-                                   HashMap<Long, int[]> km, int[] u, int[][] x1,
-                                   int z, int t) {
-        int valid = 0;
-        long key  = 0;
-        for (int i = 0; i < len; i++) {
-            int c = b[offset + i];
-            if (c < 4) {
-                key = ((key << 2) | c) & keyMask;
-                if (++valid >= kmer) {
-                    // Window start position in b[]: one past the last base, minus kmer length.
-                    int pos = offset + i + 1 - kmer;
-                    int[] v = km.get(key);
-                    if (v != null) {
-                        if (v[0] < 0) {             // first occurrence seen → open bucket
-                            v[0] = -v[0];
-                            if (v[0] > 1) {
-                                v[1] = z;
-                                u[z] = pos;
-                                t++;
-                                u[0]     = t;
-                                x1[t][0] = v[0];
-                                x1[t][1] = z;
-                                z       += v[0];
-                            }
-                        } else if (v[0] > 1) {      // subsequent occurrence
-                            v[1]++;
-                            u[v[1]] = pos;
-                        }
+        private static int start(int site) {
+            return site < 0 ? ~site : site;
+        }
+
+        private boolean isMasked(int p) {
+            return masked[p] && masked[p + kmer - 1];
+        }
+
+        private boolean isPalindrome(int p) {
+            for (int i = 0; i < kmer; i++) {
+                if (b[p + i] != (b[p + kmer - 1 - i] ^ 1)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /** Extends the k-mers at p and q both ways; masks both stretches when they are long enough. */
+        private boolean maskPair(int p, int q, boolean reverse) {
+            int right = reverse ? extend(p + kmer, 1, q - 1, -1) : extend(p + kmer, 1, q + kmer, 1);
+            int left = reverse ? extend(p - 1, -1, q + kmer, 1) : extend(p - 1, -1, q - 1, -1);
+            if (left + kmer + right <= minLen) {
+                return false;
+            }
+            Arrays.fill(masked, p - left, p + kmer + right, true);
+            if (reverse) {
+                Arrays.fill(masked, q - right, q + kmer + left, true);
+            } else {
+                Arrays.fill(masked, q - left, q + kmer + right, true);
+            }
+            return true;
+        }
+
+        /** How many bases from x and y on, read in directions dx and dy, belong to the match. */
+        private int extend(int x, int dx, int y, int dy) {
+            final int complement = dx == dy ? 0 : 1;
+            int mismatches = 0, matches = 2;        // the k-mer itself has just matched
+            int score = 0, best = 0, length = 0;
+            for (int n = 1;; n++, x += dx, y += dy) {
+                byte c = b[x], d = b[y];
+                if (c == EDGE || d == EDGE) {
+                    return length;
+                }
+                if (c < GAP && d < GAP && c == (d ^ complement)) {
+                    if (matches > 0) {
+                        mismatches = 0;
                     }
-                }
-            } else {
-                valid = 0;
-                key   = 0;
-            }
-        }
-        return new int[]{t, z};
-    }
-
-    /**
-     * Extends a matched pair of k-mer seeds ({@code x} and {@code y}) as far
-     * as possible, allowing up to 3 mismatches before stopping.
-     *
-     * @return the extended block length
-     */
-    private static int extendBlock(byte[] b, int l, int g, int x, int y, int kmer) {
-        int h = kmer, e = 0, p = 2;
-        for (;;) {
-            // Bounds check: don't run off the end of either strand.
-            if ((y > l  && y + h > g - 1) || (y <= l && y + h > l - 1)) break;
-            if ((x < l  && x + h > l - 1) || (x >= l && x + h > g - 1)) break;
-            // Stop at a sentinel on both sides simultaneously.
-            if (b[x + h] == 4 && b[y + h] == 4) break;
-
-            if (b[x + h] == b[y + h]) {
-                if (p > 0) e = 0;   // reset mismatch counter on a match run
-                p++;
-            } else {
-                if (e > 2) {
-                    h -= 3;         // retract the last 3 positions
-                    break;
-                }
-                e++;
-                p = 0;
-            }
-            h++;
-        }
-        return h;
-    }
-
-    /**
-     * Fills gaps of ≤ {@code minLenBlock} zeros that sit between two masked
-     * (value = 1) regions, merging them into a single continuous block.
-     */
-    private static void fillGaps(byte[] msk, int l, int minLenBlock) {
-        int gapLen  = 0;
-        boolean inBlock = false;
-
-        for (int i = 0; i < l; i++) {
-            if (msk[i] > 0) {
-                if (!inBlock) {
-                    inBlock = true;
-                    gapLen  = 0;
-                } else if (gapLen > 0) {
-                    if (gapLen <= minLenBlock) {
-                        // Fill the small gap that preceded this position.
-                        Arrays.fill(msk, i - gapLen, i, (byte) 1);
+                    matches++;
+                    if (++score > best) {
+                        best = score;
+                        length = n;
                     }
-                    gapLen = 0;
+                } else {
+                    if (mismatches == MISMATCHES) {
+                        return length;
+                    }
+                    mismatches++;
+                    matches = 0;
+                    score -= MISMATCH_COST;
                 }
-            } else {
-                if (inBlock) gapLen++;
             }
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Utility methods (kept private — not part of the public contract)
-    // -------------------------------------------------------------------------
+    // ── Blocks ──────────────────────────────────────────────────────────────
 
-    private byte[] arrayTrim(byte[] srcArray, int n) {
-        return Arrays.copyOf(srcArray, n);
+    private static final class Blocks {
+
+        long[] data = new long[64];
+        int size = 0;
+
+        void add(long start, long length) {
+            if (size == data.length) {
+                data = Arrays.copyOf(data, size * 2);
+            }
+            data[size++] = start;
+            data[size++] = length;
+        }
     }
 
-    private byte[] arrayExtendByte(byte[] srcArray, int n) {
-        return Arrays.copyOf(srcArray, srcArray.length + n);
+    /** Adds the blocks of the sequence that starts at {@code from}: the rules of {@link RepeatMasker}. */
+    private void addBlocks(Blocks out, boolean[] masked, boolean[] str, int from, int length,
+            long offset, int minLen, int gap) {
+        int start = -1, end = -1;               // the current block, its last base included
+        for (int i = 0; i < length; i++) {
+            if (!masked[from + i] || str[from + i]) {
+                continue;
+            }
+            if (start >= 0 && i - end - 1 > gap) {
+                addBlock(out, offset + start, end - start + 1, minLen);
+                start = -1;
+            }
+            if (start < 0) {
+                start = i;
+            }
+            end = i;
+        }
+        if (start >= 0) {
+            addBlock(out, offset + start, end - start + 1, minLen);
+        }
+    }
+
+    private void addBlock(Blocks out, long start, int length, int minLen) {
+        if (length > minLen) {
+            out.add(start, length);
+            repeatsLen += length;
+        }
     }
 }

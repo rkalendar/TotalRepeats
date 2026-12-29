@@ -10,10 +10,9 @@ import java.nio.file.Path;
  * positions are lowercased and everything else is left upper case.
  *
  * <p>Extracted from {@code TotalRepeatsSearching}. Only the writers that are
- * free of side effects on the analysis state live here; the two that also
- * update the owner ({@code SaveMask}, which back-fills the gap length, and
- * {@code lowercaseAndSaveMsk}, which repoints the current file path) stay with
- * it, so that state remains owned in one place.
+ * free of side effects on the analysis state live here; the one that also
+ * updates the owner ({@code lowercaseAndSaveMsk}, which repoints the current file
+ * path) stays with it, so that state remains owned in one place.
  *
  * <p>A writer is built per file, capturing the path and sequence set in use at
  * that moment, exactly as the previous field reads did.

@@ -80,6 +80,15 @@ public final class TotalRepeatsSearching {
         MaskOnly = i;
     }
 
+    /** Mask by pairwise extension of shared k-mers ({@code -amask}) instead of k-mer coverage. */
+    public void SetPairwiseMask(boolean i) {
+        PairwiseMask = i;
+    }
+
+    private RepeatMasker newMasker() {
+        return PairwiseMask ? new MaskingPairwiseAlignmentSequence() : new MaskingSequence();
+    }
+
     /** Which measure clusters the blocks: SequencesClustering.MODE_PROFILE / MODE_CONTAIN. */
     public void SetClusterMode(int i) {
         clusterMode = i;
@@ -244,7 +253,7 @@ public final class TotalRepeatsSearching {
                 repeatslen = fc.getRepeatsLen();
                 gapslen = fc.getGaps();
             } else {
-                MaskingSequence ms = new MaskingSequence();
+                RepeatMasker ms = newMasker();
                 u = ms.mask(seq[i], ssrmsk, kmerln, minlenseq, gap);
                 repeatslen = ms.repeatLength();
                 gapslen = ms.gapsLength();
@@ -410,7 +419,7 @@ public final class TotalRepeatsSearching {
         // k-mer map over ALL sequences (the same cross-sequence detection the former
         // MaskingSequences gave), returning GLOBAL long blocks. rssr is the per-
         // sequence STR mask. No >2.1 Gb String/array is ever built.
-        MaskingSequence ms = new MaskingSequence();
+        RepeatMasker ms = newMasker();
         long[] u2 = ms.maskCombined(seq, rssr, kmerln, minlenseq, gap);
         long repBpAll = ms.repeatLength();   // combined totals (used for the summary line)
         long gapBpAll = ms.gapsLength();
@@ -506,7 +515,7 @@ public final class TotalRepeatsSearching {
         // no window crosses a junction -> no repeat spans a boundary. Equivalent to
         // "merge into one sequence, block junctions, mask once", but without building
         // a >2.1 Gb String/array. Returns blocks already in GLOBAL long coordinates.
-        MaskingSequence ms = new MaskingSequence();
+        RepeatMasker ms = newMasker();
         long[] u2 = ms.maskCombined(seqs, ssrmsk, kmerln, minlenseq, gap);
         long repBpAll = ms.repeatLength();
         long gapBpAll = ms.gapsLength();
@@ -733,7 +742,7 @@ public final class TotalRepeatsSearching {
 
                 bb.add(ssr);
 
-                MaskingSequence ms = new MaskingSequence();
+                RepeatMasker ms = newMasker();
 
                 int[] u = ms.mask(seq[i], ssrmsk, kmerln, minlenseq, gap);
                 repeatslen += ms.repeatLength();
@@ -766,96 +775,6 @@ public final class TotalRepeatsSearching {
                     SavingSVG("", k, i, l, iwidth, iheight, new int[0]);//(int k, int n, int len, int dw, int dh, int[] seqslen)
                 }
             }
-        }
-    }
-
-    public void RunAlignmentMask(int k, boolean fst) throws IOException {
-        for (int i = 0; i < nseq; i++) {
-            int l = seq[i].length();
-            repeatslen = 0;
-            ssrglobal = 0;
-            gapslen = 0;
-            bb = new ArrayList<>();
-
-            if (startRecord(i, l)) {
-                startTime = System.nanoTime();
-                System.out.println("Target sequence length = " + l + " nt");
-
-                LowComplexitySequence2 m1 = new LowComplexitySequence2();
-                m1.FindAllSSRs(seq[i], telomers, SSRdetection);
-                int[] ssr = m1.IntBlocks();
-
-                ssrglobal = m1.GetTotalRepeats();
-
-                bb.add(ssr);
-
-                MaskingPairwiseAlignmentSequence ms = new MaskingPairwiseAlignmentSequence();
-                int[] u = ms.mask(seq[i], kmerln, minlenseq);
-                SaveMask(i, ms.getByteMask());
-
-                repeatslen += ms.repeatLength();
-                gapslen = l - ms.noGapsLength();
-                repeatslen = percent(repeatslen, l - gapslen);
-                ssrglobal = percent(ssrglobal, l - gapslen);
-                gaps = percent(gapslen, l);
-
-                System.out.println("Sequence coverage by repeats=" + String.format("%.2f", repeatslen) + "%");
-                System.out.println("Short tandem repeat (STR) sequence coverage=" + String.format("%.2f", ssrglobal) + "%");
-                System.out.println("Sequence gap (bp)=" + (int) gapslen + " (" + String.format("%.4f", gaps) + "%)\n");
-
-                maskduration = (System.nanoTime() - startTime) / 1000000000;
-                System.out.println("Masking time taken: " + maskduration + " seconds\n");
-
-                if (u.length > 1) {
-                    if (!MaskOnly) {
-                        System.out.println("Clustering started...");
-                        ClusteringMasking(seq[i], u, fst);
-                    }
-                }
-
-                if (!MaskOnly && bb != null) {
-                    SavingGFF("", i, l, new int[0]);
-                    SavingFamilies(i, fst);
-                    SavingPicture("", k, i, l, iwidth, iheight, new int[0]);
-                    SavingSVG("", k, i, l, iwidth, iheight, new int[0]);//(int k, int n, int len, int dw, int dh, int[] seqslen)
-                }
-            }
-        }
-    }
-
-    private void SaveMask(int n, byte[] m) throws IOException {
-        int l = seq[n].length();
-        if (gapslen == 0) {
-            gapslen = l;
-        }
-        double z = gapslen;
-        double v = gapslen;
-
-        long duration = (System.nanoTime() - startTime) / 1000000000;
-        System.out.println("Time taken: " + duration + " seconds\n");
-
-        String maskedfile = (nseq == 1) ? filePath + ".msk" : filePath + "_" + (n + 1) + ".msk";
-
-        try (FileWriter fileWriter = new FileWriter(maskedfile)) {
-            System.out.println("Saving masked file: " + maskedfile);
-
-            byte[] c = seq[n].getBytes();
-            for (int i = 0; i < l; i++) {
-                if (m[i] == 0) {
-                    z--;
-                    c[i] = (byte) (c[i] - 32);
-                }
-            }
-            z = (z * 100 / v);
-            System.out.println("Sequence coverage by repeats = " + String.format("%.2f", z) + "%");
-            fileWriter.write(">" + sname[n] + " TotalRepeats: Sequence coverage by repeats = " + String.format("%.2f", z) + "%\n");
-            String seqStr = new String(c);
-            for (int i = 0; i < seqStr.length(); i += 70) {
-                int end = Math.min(i + 70, seqStr.length());
-                fileWriter.write(seqStr.substring(i, end));
-                fileWriter.write("\n");
-            }
-
         }
     }
 
@@ -1102,6 +1021,7 @@ public final class TotalRepeatsSearching {
     private boolean SeqShow;
     private boolean SSRdetection = true;
     private boolean MaskOnly;
+    private boolean PairwiseMask = false;
     private int msaCopies = -1;         // -msa: copies aligned per family; -1 = off, 0 = all
     private int clusterMode = SequencesClustering.MODE_PROFILE;   // 4-mer profile (-vector) by default; -contain selects containment
     private String filePath;
