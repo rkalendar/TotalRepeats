@@ -91,7 +91,7 @@ In addition, the `-homology` mode inverts the search to report **unique (single-
 | 🔎 **Unique sequence** | `-homology` masks all homologous sequence within and between genomes and keeps what is single-copy; `-extunique` extracts those regions |
 | 📊 **Vector and raster visualization** | PNG and SVG repeat landscapes, annotated maps, and comparative views, with adjustable dimensions (`image=`, `imgx=`) |
 | ⚡ **Deterministic multithreading** | Clustering and annotation run on all cores by default (`-normal` forces one thread) and give **identical, reproducible** output on every run, whatever the thread count |
-| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (479 checks) needs only a JDK |
+| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (482 checks) needs only a JDK |
 | 🏷️ **Provenance** | The release identifier is printed by `-version`, at the start of every run and in the header of every annotation table |
 
 ---
@@ -205,7 +205,7 @@ The script compiles `src/` together with `tests/` and runs `TestRunner`, which p
 each check and exits non-zero if any fails, so it can gate a build or a CI job:
 
 ```
-PASSED  479 checks in 10 s
+PASSED  482 checks in 10 s
 ```
 
 | Suite | Checks | Covers |
@@ -218,8 +218,8 @@ PASSED  479 checks in 10 s
 | `MaskResultTest` | 14 | block extraction, length filtering, STR exclusion, letter-range boundaries |
 | `MaskingSequenceTest` | 7 | exact block ends, also at the end of a sequence, the effect of `gap=`, and agreement with a plain count of both strands for k = 9–21 |
 | `MaskingPairwiseAlignmentSequenceTest` | 19 | the `-amask` masker: exact block ends, inverted and diverged copies in full, extension to both sides, `gap=`, STR exclusion, gap counts, comparison between sequences |
-| `KmerIndexTest` | 10 | the k-mer index of `-contain` against plain set intersections, in both orientations |
-| `SharedRunsTest` | 16 | the part of a copy that `-contain` finds in the order of the seed: exact, diverged, with insertions and deletions, partial, unrelated; agreement with the plain definition, speed on tandem arrays |
+| `KmerIndexTest` | 12 | the k-mer index of `-contain` against plain set intersections, in both orientations, also with unevenly spread k-mers; distinct k-mers without sorting |
+| `SharedRunsTest` | 17 | the part of a copy that `-contain` finds in the order of the seed: exact, diverged, with insertions and deletions, partial, unrelated; agreement with the plain definition, also when the search stops early, speed on tandem arrays |
 | `SequencesClusteringTest` | 23 | the shared-k-mer screen of the chance floor, the candidate scan with early rejection and `-contain` through its index, each against its plain definition; `-contain` and the default on diverged copies in both orientations, on all threads and on one |
 | `PangenomeAnalysisTest` | 111 | core / accessory / unique and tier classification, exact rarefaction checked against brute-force enumeration of genome subsets, Heaps' law on open and closed pangenomes, Jaccard / Bray–Curtis, UPGMA on a hand-solved matrix, presence patterns, copy-number statistics, record-to-file grouping, genomic fluidity and Chao2, bootstrap support against an exact probability and on tied trees, the fast distance, tree and number-formatting code against plain implementations |
 | `PngWriterTest` | 23 | figures read back pixel by pixel at every colour depth, recorded resolution |
