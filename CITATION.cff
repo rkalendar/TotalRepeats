@@ -2,8 +2,8 @@ cff-version: 1.2.0
 message: "If you use TotalRepeats, please cite it as below."
 type: software
 title: "TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families"
-version: 4.3.0
-date-released: 2026-12-28
+version: 4.4.0
+date-released: 2026-12-29
 doi: 10.5281/zenodo.25609100
 identifiers:
   - type: doi

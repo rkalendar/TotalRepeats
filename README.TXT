@@ -1,4 +1,4 @@
-TotalRepeats 4.3.0
+TotalRepeats 4.4.0
 Self-calibrated, alignment-free discovery and pangenome comparison of repeat families.
 An integrated genome-wide platform for rapid de novo identification, classification,
 annotation, comparative (pangenome) analysis and visualization of repetitive elements.
@@ -64,8 +64,9 @@ COMPARATIVE MODES (the input must be a folder)
                  what remains is unique to each sequence
   Every comparative run writes per-file reports, a combined report and a
   pangenome report (core / accessory / unique families, rarefaction and
-  Heaps' law, Jaccard and Bray-Curtis distances with a UPGMA tree, presence
-  patterns, copy-number variation, matrices and an SVG figure).
+  Heaps' law, genomic fluidity, Jaccard and Bray-Curtis distances with a UPGMA
+  tree and its bootstrap support, presence patterns, copy-number variation,
+  matrices and an SVG figure).
 
 OTHER UTILITIES
   -readmask      re-cluster and redraw an existing soft-masked FASTA
