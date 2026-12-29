@@ -3,6 +3,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * Detects and masks low-complexity / simple-sequence-repeat (SSR) regions
@@ -34,6 +35,9 @@ public class LowComplexitySequence2 {
     /** Sentinel value used for ambiguous (N) bases in the dx2 encoding. */
     private static final byte AMBIGUOUS = 4;
 
+    /** Windows that one task counts. */
+    private static final int STRETCH = 1 << 17;
+
     // -----------------------------------------------------------------------
     // State
     // -----------------------------------------------------------------------
@@ -60,9 +64,7 @@ public class LowComplexitySequence2 {
             telomer = 0;
         }
 
-        // Work on a defensive copy so the caller's data is not mutated.
-        final byte[] raw = seq.getBytes(StandardCharsets.US_ASCII);
-        final byte[] b   = simpleRepeatsMasking(raw.clone(), telomer);
+        final byte[] b = simpleRepeatsMasking(seq.getBytes(StandardCharsets.US_ASCII), telomer);
 
         mapb = new byte[b.length];
         final int n = b.length;
@@ -146,7 +148,6 @@ public class LowComplexitySequence2 {
      * {@code threshold}.
      *
      * <p>The method modifies {@code b} in-place and returns it for convenience.
-     * Callers should pass a copy if the original data must be preserved.
      *
      * @param b         working byte array (will be modified)
      * @param threshold minimum accepted diversity count (Kmax)
@@ -158,47 +159,20 @@ public class LowComplexitySequence2 {
             return b;
         }
 
-        // Using int[] avoids silent byte-overflow for frequency counts.
-        final int[][] v2 = new int[5][5];
-        final int[][][] v3 = new int[5][5][5];
-        // k2[i] = number of distinct di+trinucleotides in [i, i+WINDOW).
-        final int[] k2 = new int[l - WINDOW];
-
         // Remap raw ASCII bytes to 0-4 encoding via lookup table.
         for (int i = 0; i < l; i++) {
             b[i] = Tables.dx2[b[i]];
         }
-
-        // ---- Seed the first window ----------------------------------------
-        for (int i = 0; i < WINDOW; i++) {
-            final int a = b[i], c = b[i + 1];
-            v2[a][c]++;
-            if (v2[a][c] == 1) k2[0]++;
-        }
-        for (int i = 0; i < WINDOW - 1; i++) {
-            final int a = b[i], c = b[i + 1], d = b[i + 2];
-            v3[a][c][d]++;
-            if (v3[a][c][d] == 1) k2[0]++;
+        if (threshold <= 0) {
+            return b;                      // no window has a lower diversity
         }
 
-        // ---- Slide the window ---------------------------------------------
-        for (int i = 1; i < l - WINDOW; i++) {
-            k2[i] = k2[i - 1];
-
-            // Remove the leftmost di- and trinucleotide.
-            final int a = b[i - 1], c = b[i], d = b[i + 1];
-            v2[a][c]--;
-            if (v2[a][c] == 0) k2[i]--;
-            v3[a][c][d]--;
-            if (v3[a][c][d] == 0) k2[i]--;
-
-            // Add the rightmost di- and trinucleotide.
-            final int p = b[i + WINDOW - 2], q = b[i + WINDOW - 1], r = b[i + WINDOW];
-            v2[q][r]++;
-            if (v2[q][r] == 1) k2[i]++;
-            v3[p][q][r]++;
-            if (v3[p][q][r] == 1) k2[i]++;
-        }
+        // k2[i] = number of distinct di+trinucleotides in the window at i. Every task
+        // seeds its own first window, so the stretches do not depend on each other.
+        final byte[] k2 = new byte[l - WINDOW];
+        final int tasks = (k2.length + STRETCH - 1) / STRETCH;
+        IntStream.range(0, tasks).parallel().forEach(t
+                -> diversity(b, k2, t * STRETCH, Math.min(k2.length, (t + 1) * STRETCH)));
 
         // ---- Identify and mask low-diversity runs -------------------------
         for (int i = 0; i < l - WINDOW; i++) {
@@ -226,5 +200,27 @@ public class LowComplexitySequence2 {
         }
 
         return b;
+    }
+
+    /** Writes the number of distinct di- and trinucleotides of the windows from .. to into k2. */
+    static void diversity(byte[] b, byte[] k2, int from, int to) {
+        final int[] v2 = new int[25], v3 = new int[125];
+        int distinct = 0;
+        for (int i = from; i < from + WINDOW; i++) {
+            distinct += (v2[5 * b[i] + b[i + 1]]++ == 0) ? 1 : 0;
+        }
+        for (int i = from; i < from + WINDOW - 1; i++) {
+            distinct += (v3[25 * b[i] + 5 * b[i + 1] + b[i + 2]]++ == 0) ? 1 : 0;
+        }
+        k2[from] = (byte) distinct;
+
+        for (int i = from + 1; i < to; i++) {
+            // Remove the leftmost di- and trinucleotide, add the rightmost ones.
+            distinct -= (--v2[5 * b[i - 1] + b[i]] == 0) ? 1 : 0;
+            distinct -= (--v3[25 * b[i - 1] + 5 * b[i] + b[i + 1]] == 0) ? 1 : 0;
+            distinct += (v2[5 * b[i + WINDOW - 1] + b[i + WINDOW]]++ == 0) ? 1 : 0;
+            distinct += (v3[25 * b[i + WINDOW - 2] + 5 * b[i + WINDOW - 1] + b[i + WINDOW]]++ == 0) ? 1 : 0;
+            k2[i] = (byte) distinct;
+        }
     }
 }
