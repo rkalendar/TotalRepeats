@@ -2,21 +2,11 @@ import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.Graphics2D;
-import java.awt.image.BufferedImage;
 import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Iterator;
-import javax.imageio.IIOImage;
-import javax.imageio.ImageIO;
-import javax.imageio.ImageTypeSpecifier;
-import javax.imageio.ImageWriteParam;
-import javax.imageio.ImageWriter;
-import javax.imageio.metadata.IIOMetadata;
-import javax.imageio.metadata.IIOMetadataNode;
-import javax.imageio.stream.ImageOutputStream;
 
 /**
  * Draws the repeat-landscape figures — the scalable SVG and the raster PNG —
@@ -45,6 +35,8 @@ final class RepeatFigure {
     private static final int MIN_IMAGE_WIDTH = 4000;
     private static final int MIN_IMAGE_HEIGHT = 100;
     private static final int STEP_PADDING = 20;
+    /** Pixels above and below its position that a cluster row may cover, generously. */
+    private static final int ROW_REACH = 40;
 
     /** Repeat blocks per cluster, in the coordinates of the sequence being drawn. */
     private final ArrayList<int[]> bb;
@@ -450,62 +442,30 @@ final class RepeatFigure {
         }
 
         System.out.println("Saving picture " + (width + 100) + "x" + (height + 200) + " : " + pngfile);
-        BufferedImage image = new BufferedImage(width + 100, height + 200, BufferedImage.TYPE_INT_RGB);
-        Graphics2D g2d = image.createGraphics();
-        g2d.setStroke(new BasicStroke(dotSize));
-        g2d.setColor(Color.WHITE);
-        g2d.fillRect(0, 0, width + 100, height + 200);
-        g2d.setColor(Color.BLACK);
-        g2d.setFont(new Font("Monospaced", Font.BOLD, 25));
+        PngWriter.write(width + 100, height + 200, (int) (DPI / inchToMeter), new File(pngfile), (g2d, top, bottom) -> {
+            g2d.setStroke(new BasicStroke(dotSize));
+            g2d.setColor(Color.WHITE);
+            g2d.fillRect(0, top, width + 100, bottom - top);
+            g2d.setColor(Color.BLACK);
+            g2d.setFont(new Font("Monospaced", Font.BOLD, 25));
 
-        drawLinesAndLabels(g2d, k, l, width, seqslen);
-        if (seqslen.length > 0) {
-            int x1 = 0;
-            for (int i = 0; i < seqslen.length; i++) {
-                x1 = (int) (x1 * nucleotidesPerPixel);
-                g2d.drawLine(x1 + 50, 1, x1 + 50, 55);
-                g2d.drawString(sname[i], x1 + 65, 18);
-                g2d.drawString("1", x1 + 55, 50);
-                x1 = seqslen[i];
-            }
-        } else {
-            g2d.drawLine(50, 1, 50, 20);
-            g2d.drawString(sname[n], 65, 18);
-        }
-
-        drawClusters(g2d, b, z, nucleotidesPerPixel);
-        g2d.dispose();
-
-        // PNG writer
-        Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("png");
-        if (!writers.hasNext()) {
-            throw new IllegalStateException("No PNG writer found");
-        }
-
-        ImageWriter writer = writers.next();
-        File outputFile = new File(pngfile);
-        try (ImageOutputStream ios = ImageIO.createImageOutputStream(outputFile)) {
-            writer.setOutput(ios);
-            ImageWriteParam param = writer.getDefaultWriteParam();
-
-            IIOMetadata metadata = writer.getDefaultImageMetadata(ImageTypeSpecifier.createFromBufferedImageType(BufferedImage.TYPE_INT_RGB), param);
-            if (metadata.isReadOnly() || !metadata.isStandardMetadataFormatSupported()) {
-                System.err.println("Warning: can't write metadata for DPI");
+            drawLinesAndLabels(g2d, k, l, width, seqslen);
+            if (seqslen.length > 0) {
+                int x1 = 0;
+                for (int i = 0; i < seqslen.length; i++) {
+                    x1 = (int) (x1 * nucleotidesPerPixel);
+                    g2d.drawLine(x1 + 50, 1, x1 + 50, 55);
+                    g2d.drawString(sname[i], x1 + 65, 18);
+                    g2d.drawString("1", x1 + 55, 50);
+                    x1 = seqslen[i];
+                }
             } else {
-                double pixelsPerMeter = DPI / inchToMeter;
-                IIOMetadataNode pHYs_node = new IIOMetadataNode("pHYs");
-                pHYs_node.setAttribute("pixelsPerUnitXAxis", Integer.toString((int) pixelsPerMeter));
-                pHYs_node.setAttribute("pixelsPerUnitYAxis", Integer.toString((int) pixelsPerMeter));
-                pHYs_node.setAttribute("unitSpecifier", "meter");
-                IIOMetadataNode root = new IIOMetadataNode("javax_imageio_png_1.0");
-                root.appendChild(pHYs_node);
-
-                metadata.mergeTree("javax_imageio_png_1.0", root);
+                g2d.drawLine(50, 1, 50, 20);
+                g2d.drawString(sname[n], 65, 18);
             }
-            writer.write(metadata, new IIOImage(image, null, metadata), param);
-        }
 
-        writer.dispose();
+            drawClusters(g2d, b, z, nucleotidesPerPixel, top, bottom);
+        });
     }
 
     private void drawLinesAndLabels(Graphics2D g2d, int k, int l, int width, int[] seqslen) {
@@ -541,7 +501,19 @@ final class RepeatFigure {
         return (i == 0) ? 90 : (i == 1) ? 130 : 180 + i * z;
     }
 
-    private void drawClusters(Graphics2D g2d, int b, int z, double w1) {
+    /**
+     * Whether a line or label drawn at {@code y} can touch the rows {@code [top, bottom)}:
+     * a line is at most 20 pixels thick and a label stands on {@code y} in 13-point type.
+     */
+    private static boolean reaches(int y, int top, int bottom) {
+        return y + ROW_REACH >= top && y - ROW_REACH < bottom;
+    }
+
+    /**
+     * Draws the cluster rows that reach into the image rows {@code [top, bottom)}. The
+     * order of drawing stays that of the whole figure, so overlaps come out the same.
+     */
+    private void drawClusters(Graphics2D g2d, int b, int z, double w1, int top, int bottom) {
         // Color DarkRed = new Color(153, 0, 0); //https://teaching.csse.uwa.edu.au/units/CITS1001/colorinfo.html
         Color DarkGreen = new Color(0, 102, 0);
         Color Brown = new Color(102, 51, 0);
@@ -550,7 +522,7 @@ final class RepeatFigure {
             int[] z7 = bb.get(i);
 
             // Gray lines at height 22
-            for (int j = 0; j < z7.length - 1; j += 2) {
+            for (int j = 0; reaches(60, top, bottom) && j < z7.length - 1; j += 2) {
                 int x1 = 50 + (int) (z7[j] * w1);
                 int x2 = (z7[j + 1] > 0) ? 50 + (int) ((z7[j] + z7[j + 1]) * w1) : 50 + (int) ((z7[j] - z7[j + 1]) * w1);
                 g2d.setColor(Brown);
@@ -558,6 +530,9 @@ final class RepeatFigure {
             }
 
             int y = clusterRowY(i, z);
+            if (!reaches(y, top, bottom)) {
+                continue;
+            }
 
             for (int j = 0; j < z7.length - 1; j += 2) {
                 int x1 = 50 + (int) (z7[j] * w1);

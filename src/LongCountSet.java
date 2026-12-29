@@ -2,7 +2,7 @@
  * Open-addressing presence SET with a single "seen ≥ 2" flag per key, for
  * memory- and cache-optimal capped k-mer counting. NO value array at all.
  *
- * Packing: a base-5 k-mer code for k ≤ 21 satisfies code &lt; 5^21 &lt; 2^49, so
+ * Packing: a k-mer code for k ≤ 21 (2 bits per base, or base 5) stays below 2^49, so
  * bit 49 of the slot is free. Each live slot stores
  *
  *     slot = code | (seenTwice ? FLAG : 0)        FLAG = 1L &lt;&lt; 49
@@ -172,7 +172,9 @@ public class LongCountSet {
     public int retainAtLeast(int min) {
         if (min <= 1) return 0;            // every live entry has count ≥ 1
         int removed = pruneUnflagged();    // drop count-1 (unflagged) keys
-        if (removed > 0) rehash();
+        // Re-table at the size the survivors need: the old and the new table are
+        // both alive while copying, so a same-size copy would double peak memory.
+        if (removed > 0) rehash(Math.min(capacity, capacityForExpectedKeys(size)));
         return removed;
     }
 
@@ -210,7 +212,7 @@ public class LongCountSet {
         }
 
         int removed = pruneUnflagged();   // only count-1 keys; repeats are kept
-        if (removed > 0) rehash();
+        if (removed > 0) rehash(capacity);
         if (size >= threshold) {
             throw new IllegalStateException(
                     "Cannot free space: distinct repeated k-mers exceed table capacity "
@@ -228,11 +230,13 @@ public class LongCountSet {
     }
 
     private void resize() {
-        final int    oldCap  = capacity;
-        final long[] oldKeys = keys;
+        rehash(capacity << 1);
+    }
 
-        final int newCapacity = oldCap << 1;
-        final long[] newKeys  = new long[newCapacity];
+    /** Moves every live slot (flag included) into a fresh table of {@code newCapacity} slots. */
+    private void rehash(int newCapacity) {
+        final long[] oldKeys = keys;
+        final long[] newKeys = new long[newCapacity];
         java.util.Arrays.fill(newKeys, EMPTY_SLOT);
 
         capacity  = newCapacity;
@@ -240,23 +244,7 @@ public class LongCountSet {
         shift     = 64 - Integer.numberOfTrailingZeros(newCapacity);
         keys      = newKeys;
 
-        for (int i = 0; i < oldCap; i++) {
-            long slot = oldKeys[i];
-            if (slot == EMPTY_SLOT || slot == DELETED_SLOT) continue;
-            int j = index(slot & CODE_MASK);
-            while (newKeys[j] != EMPTY_SLOT) {
-                j = next(j);
-            }
-            newKeys[j] = slot;   // move packed slot as-is (flag preserved)
-        }
-    }
-
-    private void rehash() {
-        long[] newKeys = new long[capacity];
-        java.util.Arrays.fill(newKeys, EMPTY_SLOT);
-
-        for (int i = 0; i < capacity; i++) {
-            long slot = keys[i];
+        for (long slot : oldKeys) {
             if (slot == EMPTY_SLOT || slot == DELETED_SLOT) continue;
             int j = index(slot & CODE_MASK);
             while (newKeys[j] != EMPTY_SLOT) {
@@ -264,7 +252,6 @@ public class LongCountSet {
             }
             newKeys[j] = slot;
         }
-        keys = newKeys;
     }
 
     /** Tombstones every live slot without the "seen ≥ 2" flag (count == 1). */

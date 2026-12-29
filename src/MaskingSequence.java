@@ -4,19 +4,22 @@ import java.util.List;
 /**
  * Single-sequence repeat masker using k-mer frequency analysis.
  *
- * Algorithm: 1. Count k-mers on both strands of the input sequence. 2. Retain
- * k-mers observed ≥ MIN_COUNT times (= repeated). 3. Mark per-base coverage by
- * repeated k-mers. 4. Extract contiguous blocks with sufficient coverage and
- * length.
+ * Algorithm: 1. Count canonical k-mers (a k-mer and its reverse complement are
+ * one key) in a single pass over the forward strand. 2. Retain k-mers observed
+ * ≥ MIN_COUNT times (= repeated). 3. Mark per-base coverage by repeated k-mers.
+ * 4. Extract contiguous blocks with sufficient coverage and length.
  *
- * The k-mer table is a {@link LongCountSet}: an open-addressing set of base-5
- * k-mer codes that packs the only count the masker needs — "seen at least
- * twice" — into one spare bit of the key, so there is no value array at all.
- * Each probe touches a single cache line and the table is a third smaller than
- * the int-valued map. Unique k-mers are dropped before the coverage pass, so
- * the read phase runs against a small, cache-resident table.
+ * <p>Counting canonical k-mers on one strand is exactly equivalent to counting
+ * plain k-mers on both: x occurs on the two strands together as often as x and
+ * its reverse complement occur on one. It needs half the keys and half the scans.
  *
- * <p>The pass is a single streaming scan per strand (no threads); the work that
+ * The k-mer table is a {@link LongCountSet}: an open-addressing set of k-mer
+ * codes (2 bits per base) that packs the only count the masker needs — "seen at
+ * least twice" — into one spare bit of the key, so there is no value array at all.
+ * Unique k-mers are dropped before the coverage pass, so the read phase runs
+ * against a small, cache-resident table.
+ *
+ * <p>The pass is a single streaming scan (no threads); the work that
  * is parallelised in TotalRepeats is the clustering and library annotation.
  */
 public class MaskingSequence {
@@ -53,7 +56,7 @@ public class MaskingSequence {
         if (kmer > LongCountSet.MAX_KMER) {
             throw new IllegalArgumentException(
                 "LongCountSet requires kmer <= " + LongCountSet.MAX_KMER
-              + " (it packs the count into the high bit of the base-5 key). "
+              + " (it packs the count into a spare high bit of the key). "
               + "For longer k-mers use the byte/int map.");
         }
         /*
@@ -64,26 +67,19 @@ public class MaskingSequence {
         final boolean sens = true;
         final int top = sens ? (kmer / 2 - 1) : (kmer - 1);
 
-        // Normalise once; both strands reuse the same byte-coded arrays.
+        // Normalise once: 0..3 for a/t/c/g, 4 for a gap or an ambiguous base.
         final byte[] fwd = normalise(seq);
-        final byte[] rev = normalise(Dna.ComplementDNA(seq));
+        gapsLen = countGaps(fwd);
 
-        // Count gap (N) bases on the forward strand.
-        gapsLen = 0;
-        for (byte b : fwd) {
-            if (b == 4) {
-                gapsLen++;
-            }
-        }
-
-        // Phase 1 – count k-mers on both strands.
-        LongCountSet kmerMap = countKmers(fwd, rev, kmer);
+        // Phase 1 – count canonical k-mers, i.e. k-mers of both strands.
+        LongCountSet kmerMap = LongCountSet.withExpectedKeys(expectedKeys(fwd.length, kmer));
+        countKmers(kmerMap, fwd, kmer);
 
         // Drop unique k-mers before the read phase (smaller, cache-resident table).
         kmerMap.retainAtLeast(MIN_COUNT);
 
         // Phase 2 – per-base coverage by repeated k-mers.
-        int[] coverage = computeCoverage(kmerMap, fwd, rev, ssrmsk, kmer);
+        int[] coverage = computeCoverage(kmerMap, fwd, ssrmsk, kmer);
 
         // Phase 3 – build repeat blocks and apply length filter.
         return buildBlocks(coverage, minLenSeq, top, gap);
@@ -117,25 +113,22 @@ public class MaskingSequence {
         if (kmer > LongCountSet.MAX_KMER) {
             throw new IllegalArgumentException(
                 "LongCountSet requires kmer <= " + LongCountSet.MAX_KMER
-              + " (it packs the count into the high bit of the base-5 key). "
+              + " (it packs the count into a spare high bit of the key). "
               + "For longer k-mers use the byte/int map.");
         }
         final boolean sens = true;
         final int top = sens ? (kmer / 2 - 1) : (kmer - 1);
 
         // ── Phase 1: ONE shared k-mer map over every chunk, both strands. ──
-        final long alphabetBound = (kmer < 32) ? (1L << (2 * kmer)) : Long.MAX_VALUE;
         long expected = 0L;
         for (String s : seqs) {
-            long w = Math.max(0L, (long) s.length() - kmer + 1);
-            expected += Math.min(2L * w, alphabetBound);
+            expected += expectedKeys(s.length(), kmer);
         }
-        expected = Math.min(expected, alphabetBound);
+        expected = Math.min(expected, 1L << (2 * kmer));
 
         LongCountSet map = LongCountSet.withExpectedKeys(expected);
         for (String s : seqs) {
-            countStrand(map, normalise(s), kmer);
-            countStrand(map, normalise(Dna.ComplementDNA(s)), kmer);
+            countKmers(map, normalise(s), kmer);
         }
 
         // Counting is finished — drop unique k-mers once. The table shrinks
@@ -151,18 +144,10 @@ public class MaskingSequence {
 
         for (int c = 0; c < seqs.length; c++) {
             final byte[] fwd = normalise(seqs[c]);
-            final byte[] rev = normalise(Dna.ComplementDNA(seqs[c]));
             final int len = fwd.length;
+            totalGap += countGaps(fwd);
 
-            for (byte b : fwd) {
-                if (b == 4) {
-                    totalGap++;
-                }
-            }
-
-            int[] coverage = new int[len];
-            markStrandForward(map, fwd, ssrmsk[c], coverage, kmer);
-            markStrandReverse(map, rev, ssrmsk[c], coverage, len, kmer);
+            int[] coverage = computeCoverage(map, fwd, ssrmsk[c], kmer);
 
             int[] local = buildBlocks(coverage, minLenSeq, top, gap); // sets repeatsLen for THIS chunk
             totalRep += repeatsLen;
@@ -201,152 +186,93 @@ public class MaskingSequence {
         return repeatsLen;
     }
 
-    // ── Phase 1: k-mer counting ─────────────────────────────────────────────
-    private LongCountSet countKmers(byte[] fwd, byte[] rev, int kmer) {
-        // Pre-size so the map does not resize while filling.  The distinct
-        // k-mer count is bounded by the number of windows on both strands and
-        // by 4^kmer; withExpectedKeys() caps the capacity at MAX_CAPACITY.
-        long expected = estimateDistinctKmers(fwd.length, kmer);
-        LongCountSet map = LongCountSet.withExpectedKeys(expected);
-        countStrand(map, fwd, kmer);
-        countStrand(map, rev, kmer);
-        return map;
-    }
-
-    /**
-     * Upper bound on the number of distinct k-mers that {@link #countKmers}
-     * will store: the number of k-mer windows across both strands, but never
-     * more than the 4^kmer possible gap-free k-mers (alphabet A/C/G/T only).
-     */
-    private static long estimateDistinctKmers(int seqLen, int kmer) {
-        long windowsPerStrand = Math.max(0L, (long) seqLen - kmer + 1);
-        long windows = 2L * windowsPerStrand;                  // forward + reverse
-        long alphabetBound = (kmer < 32) ? (1L << (2 * kmer)) // 4^kmer
-                : Long.MAX_VALUE;
-        return Math.min(windows, alphabetBound);
-    }
-
-    /**
-     * Counts all gap-free k-mers in {@code bases}, incrementing the map entry
-     * up to MIN_COUNT. Capping at MIN_COUNT keeps the map small — we only need
-     * to know whether the count reaches the threshold, not the exact value.
-     */
-    private void countStrand(LongCountSet map, byte[] bases, int kmer) {
-        final int len = bases.length;
-
-        // Initialise the gap counter for the first (kmer-1) bases. A sequence
-        // shorter than that (a tiny record of a multi-FASTA) has no k-mer at all.
-        int gapCount = 0;
-        for (int i = 0; i < Math.min(kmer - 1, len); i++) {
-            if (bases[i] == 4) {
-                gapCount++;
+    private static long countGaps(byte[] bases) {
+        long n = 0;
+        for (byte b : bases) {
+            if (b == 4) {
+                n++;
             }
         }
+        return n;
+    }
 
-        for (int i = kmer - 1; i < len; i++) {
-            if (bases[i] == 4) {
-                gapCount++;
+    // ── Phase 1: k-mer counting ─────────────────────────────────────────────
+    /**
+     * Upper bound on the number of distinct canonical k-mers of a sequence: its
+     * k-mer windows, but never more than the 4^k possible gap-free k-mers. The
+     * table is pre-sized with it, so it does not resize while filling.
+     */
+    private static long expectedKeys(int seqLen, int kmer) {
+        return Math.min(Math.max(0L, (long) seqLen - kmer + 1), 1L << (2 * kmer));
+    }
+
+    /**
+     * Counts every gap-free k-mer of {@code bases} under its canonical code, the
+     * smaller of the k-mer's own code and its reverse complement's; both are
+     * rolled along in O(1) per base. {@code Tables.dx2} codes a=0, t=1, c=2, g=3,
+     * so the complement of a base is {@code b ^ 1}. A palindromic k-mer (even k
+     * only) stands on both strands at the same place and so counts twice.
+     */
+    private static void countKmers(LongCountSet map, byte[] bases, int kmer) {
+        final long mask = (1L << (2 * kmer)) - 1;
+        final int top = 2 * (kmer - 1);
+        long f = 0, r = 0;
+        int valid = 0;              // gap-free bases ending here, capped at kmer
+        for (byte b : bases) {
+            if (b == 4) {
+                valid = 0;
+                continue;
             }
-
-            if (gapCount == 0) {
-                long code = encodeKmer(bases, i - kmer + 1, kmer);
-                map.incrementCapped(code, MIN_COUNT);
+            f = ((f << 2) | b) & mask;
+            r = (r >>> 2) | ((long) (b ^ 1) << top);
+            if (valid < kmer && ++valid < kmer) {
+                continue;
             }
-
-            // Slide the window: drop the base leaving the left end.
-            if (bases[i - kmer + 1] == 4) {
-                gapCount--;
+            map.incrementCapped(Math.min(f, r), MIN_COUNT);
+            if (f == r) {
+                map.incrementCapped(f, MIN_COUNT);
             }
         }
     }
 
     // ── Phase 2: coverage ───────────────────────────────────────────────────
-    private int[] computeCoverage(LongCountSet kmerMap,
-            byte[] fwd, byte[] rev,
-            byte[] ssrmsk, int kmer) {
-        final int len = fwd.length;
-        final int[] coverage = new int[len];
-
-        markStrandForward(kmerMap, fwd, ssrmsk, coverage, kmer);
-        markStrandReverse(kmerMap, rev, ssrmsk, coverage, len, kmer);
-
-        return coverage;
-    }
-
     /**
-     * For each gap-free k-mer on the forward strand whose count ≥ MIN_COUNT,
-     * increment coverage for every base it spans (unless the base is
-     * SSR-masked).
+     * Per-base coverage: for every gap-free window whose k-mer is repeated, each
+     * base it spans gains 2 — one for the k-mer on each strand. SSR-masked bases
+     * stay 0. The windows are added as differences and summed in one final pass,
+     * so the cost does not depend on k or on how repetitive the sequence is.
      */
-    private void markStrandForward(LongCountSet kmerMap, byte[] bases, byte[] ssrmsk, int[] coverage, int kmer) {
+    private static int[] computeCoverage(LongCountSet kmerMap, byte[] bases, byte[] ssrmsk, int kmer) {
         final int len = bases.length;
-        int gapCount = 0;
-        for (int i = 0; i < Math.min(kmer - 1, len); i++) {
-            if (bases[i] == 4) {
-                gapCount++;
+        final int[] coverage = new int[len];
+        final long mask = (1L << (2 * kmer)) - 1;
+        final int top = 2 * (kmer - 1);
+        long f = 0, r = 0;
+        int valid = 0;
+        for (int i = 0; i < len; i++) {
+            final byte b = bases[i];
+            if (b == 4) {
+                valid = 0;
+                continue;
             }
-        }
-
-        for (int i = kmer - 1; i < len; i++) {
-            if (bases[i] == 4) {
-                gapCount++;
+            f = ((f << 2) | b) & mask;
+            r = (r >>> 2) | ((long) (b ^ 1) << top);
+            if (valid < kmer && ++valid < kmer) {
+                continue;
             }
-
-            int start = i - kmer + 1;
-            if (gapCount == 0) {
-                long code = encodeKmer(bases, start, kmer);
-                if (kmerMap.get(code) >= MIN_COUNT) {
-                    for (int j = start; j <= i; j++) {
-                        if (ssrmsk[j] == 0) {
-                            coverage[j]++;
-                        }
-                    }
+            if (kmerMap.get(Math.min(f, r)) >= MIN_COUNT) {
+                coverage[i - kmer + 1] += 2;
+                if (i + 1 < len) {
+                    coverage[i + 1] -= 2;
                 }
             }
-
-            if (bases[start] == 4) {
-                gapCount--;
-            }
         }
-    }
-
-    /**
-     * Same as {@link #markStrandForward} but for the reverse-complement strand.
-     * A k-mer at position {@code [start, start+kmer-1]} on {@code rev} maps to
-     * forward positions {@code [len-start-kmer, len-start-1]}.
-     */
-    private void markStrandReverse(LongCountSet kmerMap, byte[] bases, byte[] ssrmsk, int[] coverage, int len, int kmer) {
-        int gapCount = 0;
-        for (int i = 0; i < Math.min(kmer - 1, len); i++) {
-            if (bases[i] == 4) {
-                gapCount++;
-            }
+        int run = 0;
+        for (int i = 0; i < len; i++) {
+            run += coverage[i];
+            coverage[i] = (ssrmsk[i] == 0) ? run : 0;
         }
-
-        for (int i = kmer - 1; i < len; i++) {
-            if (bases[i] == 4) {
-                gapCount++;
-            }
-
-            int start = i - kmer + 1;
-            if (gapCount == 0) {
-                long code = encodeKmer(bases, start, kmer);
-                if (kmerMap.get(code) >= MIN_COUNT) {
-                    // Map reverse coordinates → forward coordinates.
-                    int fwdStart = len - start - kmer;   // inclusive
-                    int fwdEnd = len - start;           // exclusive
-                    for (int j = fwdStart; j < fwdEnd; j++) {
-                        if (ssrmsk[j] == 0) {
-                            coverage[j]++;
-                        }
-                    }
-                }
-            }
-
-            if (bases[start] == 4) {
-                gapCount--;
-            }
-        }
+        return coverage;
     }
 
     // ── Phase 3: block building ─────────────────────────────────────────────
@@ -418,21 +344,8 @@ public class MaskingSequence {
 
     // ── Encoding ────────────────────────────────────────────────────────────
     /**
-     * Encodes a k-mer as a base-5 long integer.
-     *
-     * Alphabet mapping (from {@code Tables.dx2}): A=0, C=1, G=2, T=3, N(gap)=4
-     * Base 5 keeps codes non-negative and collision-free for k ≤ 27.
-     */
-    private static long encodeKmer(byte[] b, int start, int kmerSize) {
-        long r = 0L;
-        for (int i = start; i < start + kmerSize; i++) {
-            r = r * 5 + b[i];
-        }
-        return r;
-    }
-
-    /**
-     * Converts a DNA string to a byte array using the dx2 lookup table.
+     * Converts a DNA string to a byte array using the dx2 lookup table
+     * (a=0, t=1, c=2, g=3, anything ambiguous=4).
      */
     private static byte[] normalise(String seq) {
         byte[] raw = seq.getBytes();
