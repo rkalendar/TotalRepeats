@@ -4,10 +4,10 @@ type: software
 title: "TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families"
 version: 4.5.0
 date-released: 2026-12-29
-doi: 10.5281/zenodo.25609100
+doi: 10.5281/zenodo.23729460
 identifiers:
   - type: doi
-    value: 10.5281/zenodo.25609100
+    value: 10.5281/zenodo.23729460
     description: "All versions of TotalRepeats on Zenodo"
 license: GPL-3.0-or-later
 repository-code: "https://github.com/rkalendar/TotalRepeats"

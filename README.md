@@ -522,7 +522,7 @@ Earlier versions of this file gave the same conditions as 2%, 8%, 10%, 15% and 2
 | 11.25% divergence, 800 bp | 20 | 42.0% / 0.91 / 0.061 / 215 | 95.0% / 0.54 / **0.656** / 114 |
 | 18.75% divergence, 800 bp | 20 | detection recovered only 27 blocks from 1000 insertions | as `-vector` |
 
-The precision of `-contain` needs a word. Its lower values do not come from mixing families: among the 2.7 million block pairs it placed together in these 30 genomes, none joins two different elements. They come from pieces of *different parts* of one element, which are gathered around the longest copy that contains them all and which this score counts as an error. For a family table that is the wanted result; where every cluster has to be alignable from end to end, `-amask` avoids the pieces altogether. With `-amask -contain` all pairs of copies at 6% and 7.5% divergence are in one cluster per family (20 or 30 clusters, precision 1.00), and 65% of the pairs at 11.25%; `-amask -vector` gathers 79%, 95% (51% with reversed copies) and 6% (means of two genomes). The scores of `-contain` hardly change from genome to genome. Those of `-vector` vary more, because its chance floor is calibrated on each genome: at 7.5% divergence and 2000 bp its precision ranged from 0.50 to 0.73 and its recall from 0.047 to 0.105.
+The precision of `-contain` needs a word. Its lower values do not come from mixing families: among the 2.7 million block pairs it placed together in these 30 genomes, none joins two different elements. They come from pieces of *different parts* of one element, which are gathered around the longest copy that contains them all and which this score counts as an error. For a family table that is the wanted result; where every cluster has to be alignable from end to end, `-amask` avoids the pieces altogether. With `-amask -contain` at least 99.6% of the pairs of copies at 6% and 7.5% divergence are in one cluster per family (20 or 30 clusters, precision 1.00), and 65% of the pairs at 11.25%; `-amask -vector` gathers 79%, 95% (51% with reversed copies) and 6% (means of two genomes). The scores of `-contain` hardly change from genome to genome. Those of `-vector` vary more, because its chance floor is calibrated on each genome: at 7.5% divergence and 2000 bp its precision ranged from 0.50 to 0.73 and its recall from 0.047 to 0.105.
 
 #### Conclusions
 
@@ -1063,7 +1063,7 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 If you use TotalRepeats in your research, please cite the software release you used. The release identifier is printed by `-version` and written into the header of every annotation table, so the version behind any result can always be recovered from the output itself. Machine-readable metadata are in [`CITATION.cff`](CITATION.cff) and [`.zenodo.json`](.zenodo.json).
 
-> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.5.0) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.25609100> (all versions)
+> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.5.0) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
 
 ```bibtex
 @software{Kalendar_TotalRepeats_2026,
@@ -1072,7 +1072,7 @@ If you use TotalRepeats in your research, please cite the software release you u
   version = {4.5.0},
   year    = {2026},
   url     = {https://github.com/rkalendar/TotalRepeats},
-  doi     = {10.5281/zenodo.25609100},
+  doi     = {10.5281/zenodo.23729460},
   note    = {Online version: https://digitalgens.org/repeats.html}
 }
 ```
