@@ -17,6 +17,7 @@ final class SequencesClusteringTest {
         sharing(rnd);
         windowScan(rnd);
         containment(rnd);
+        divergedCopies(rnd);
     }
 
     /** Which calibration windows hold a common k-mer. */
@@ -166,6 +167,43 @@ final class SequencesClusteringTest {
         long named = Arrays.stream(index.getReferenceIds()).filter(r -> r > 0).count();
         TestRunner.ok("the fixture has families, both strands and library names",
                 index.getClusterCount() > 8 && negative > 50 && named > 3);
+    }
+
+    /**
+     * Regression: a copy joined its family only when half of its k-mers were intact, which
+     * copies more than some 6 % apart do not have. Both routes must gather them, with the
+     * strand and the library name, and leave out a block that shares only a part.
+     */
+    private static void divergedCopies(Random rnd) {
+        String unit = dna(rnd, 1200);
+        StringBuilder sb = new StringBuilder(unit);
+        List<Long> blocks = new ArrayList<>(List.of(0L, 1200L));
+        for (int i = 1; i <= 20; i++) {
+            String copy = mutate(rnd, unit.substring(0, 1200 - 20 * i), 18);         // 13.5 % of the bases change
+            if (i % 2 == 0) {
+                copy = Dna.ComplementDNA(copy);
+            }
+            if (i == 20) {
+                copy = unit.substring(0, 250) + dna(rnd, 550);
+            }
+            sb.append(dna(rnd, 50));
+            blocks.add((long) sb.length());
+            blocks.add((long) copy.length());
+            sb.append(copy);
+        }
+        long[] offsets = blocks.stream().mapToLong(Long::longValue).toArray();
+        SeqStore store = new SeqStore(new String[]{sb.toString()});
+        String[] lib = {dna(rnd, 1500), Dna.ComplementDNA(mutate(rnd, unit, 18))};
+        int[] want = new int[21];
+        for (int i = 0; i < 20; i++) {
+            want[i] = (i > 0 && i % 2 == 0) ? -3 : 3;
+        }
+        for (long limit : new long[]{KmerIndex.MAX_WORDS, -1}) {
+            SequencesClustering c = contain(store, lib, offsets, limit);
+            String how = limit < 0 ? " (pairwise)" : " (index)";
+            TestRunner.eq("diverged copies join with their strand, a partial one does not" + how, want, c.getClusterIds());
+            TestRunner.eq("a diverged library entry names them" + how, 2, c.getReferenceIds()[3]);
+        }
     }
 
     private static SequencesClustering contain(SeqStore store, String[] lib, long[] offsets, long limit) {

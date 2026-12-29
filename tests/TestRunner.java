@@ -159,6 +159,7 @@ public final class TestRunner {
         guard("MaskingSequence", MaskingSequenceTest::run);
         guard("MaskingPairwiseAlignmentSequence", MaskingPairwiseAlignmentSequenceTest::run);
         guard("KmerIndex", KmerIndexTest::run);
+        guard("SharedRuns", SharedRunsTest::run);
         guard("SequencesClustering", SequencesClusteringTest::run);
         guard("PangenomeAnalysis", PangenomeAnalysisTest::run);
         guard("PngWriter", PngWriterTest::run);

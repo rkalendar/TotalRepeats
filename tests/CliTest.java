@@ -322,12 +322,23 @@ final class CliTest {
         }
         TestRunner.ok("-amask warns in a mode that does not mask",
                 runMain(dir.resolve("g.fa.msk").toString(), "-readmask", "-amask", "-out=" + again).contains("-amask has no effect"));
-        String g = dir.resolve("g.fa").toString();
-        TestRunner.ok("-amask warns together with -contain",
-                runMain(g, "-amask", "-contain", "-out=" + again).contains("Warning: -amask with -contain"));
-        TestRunner.ok("but not when nothing is clustered, nor without -contain",
-                !runMain(g, "-amask", "-contain", "-maskonly", "-out=" + again).contains("Warning")
-                && !runMain(g, "-amask", "-out=" + again).contains("Warning"));
+        Path fam = Files.createDirectories(tmp.resolve("amask_contain"));
+        String g = Files.writeString(fam.resolve("f.fa"), ">f\n" + oldFamily(47) + "\n", UTF_8).toString();
+        TestRunner.ok("-amask -contain gives no warning", !runMain(g, "-amask", "-contain", "-out=" + fam).contains("Warning"));
+        long members = rowsOf(fam.resolve("f.fa_1.gff")).stream().filter(r -> r.contains("\tCRP\t3\t")).count();
+        TestRunner.eq("-amask -contain gathers a diverged family", 20L, members);
+    }
+
+    /** Twenty copies of an 800 bp element, 7 % diverged each, every other one reversed. */
+    private static String oldFamily(long seed) {
+        Random rnd = new Random(seed);
+        String element = randomDna(rnd, 800);
+        StringBuilder sb = new StringBuilder(randomDna(rnd, 300));
+        for (int i = 0; i < 20; i++) {
+            String copy = mutate(rnd, element, 0.07);
+            sb.append(i % 2 == 0 ? copy : Dna.ComplementDNA(copy)).append(randomDna(rnd, 300));
+        }
+        return sb.toString();
     }
 
     private static long lowerCase(Path msk) throws Exception {
