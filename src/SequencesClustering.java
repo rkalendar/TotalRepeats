@@ -4,17 +4,18 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.ForkJoinPool;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntFunction;
+import java.util.function.IntSupplier;
 import java.util.function.IntUnaryOperator;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
 /**
- * Clusters DNA sequences based on k-mer frequency vector similarity. Sequences
- * are represented as 4-mer frequency vectors and clustered by comparing
- * pairwise ratio profiles. Both forward and reverse-complement orientations are
- * considered. Optionally matches clusters against a set of reference sequences.
+ * Clusters DNA sequences by the k-mers they share and the order of these k-mers or, when
+ * there are too many k-mers for one index, by the similarity of their 4-mer counts (the
+ * profile measure). Both forward and reverse-complement orientations are considered. Optionally matches clusters against a set of reference sequences.
  *
  * Coordinates are global {@code long} offsets into a {@link SeqStore} (a
  * segmented view over many chromosomes), so the combined data may exceed the
@@ -50,8 +51,8 @@ import java.util.stream.IntStream;
  *
  * <p>In those runs only half to three-quarters of the members share an exact 25-mer with
  * their seed, yet alignment confirms them — composition sees copies that have diverged past
- * any exact k-mer match, which containment by construction cannot. That is the case for
- * keeping a composition measure alongside containment rather than replacing it.
+ * any exact 25-mer match. The short k-mers of the containment measure and their order find
+ * those copies too, and more of them, which is why it is the default now.
  *
  * The three causes, each measured rather than reasoned:
  * <ul>
@@ -104,7 +105,7 @@ public final class SequencesClustering {
     // short block is absorbed into a longer seed when half of its canonical k-mers
     // occur in that seed, or when those it still shares stand in the order of the
     // seed over half of its length. The first test is ported from GeneDistance's
-    // -contain. It is an alternative to the composition-profile measure, not a stage of it.
+    // -contain. It is also the default measure.
     private static final int CONTAIN_K_MIN = 11;         // odd: a k-mer cannot be its own reverse complement
     private static final int CONTAIN_K_MAX = 24;         // 2*k <= 48 bits, always safe in a long
     private static final double MIN_CONTAINMENT = 0.50;  // share of a block's k-mers, or of its bases in shared runs
@@ -414,9 +415,17 @@ public final class SequencesClustering {
     private int containK;   // the exact k the containment backend uses this run
 
     // ── Clustering measure ──────────────────────────────────────────────────────
-    /** Cluster by the symmetric 4-mer ratio profile (whole-block composition). This is the default. */
+    /**
+     * The default: as {@link #MODE_CONTAIN}, but when the blocks hold more k-mers than one index
+     * can take, by the 4-mer composition profile instead of a slow pairwise k-mer comparison.
+     *
+     * <p>The profile used to do all the work. Judged by local alignment of the members to their
+     * seeds, on seven genomes, the k-mers and their order ({@link SharedRuns}) put up to half as
+     * many blocks again into families, and with fewer wrong ones. What the profile found among
+     * the blocks left over was under 1 % of them and mostly wrong, so it is not asked.
+     */
     public static final int MODE_PROFILE = 0;
-    /** Cluster by asymmetric k-mer containment. */
+    /** Cluster by asymmetric k-mer containment, whatever the number of k-mers. */
     public static final int MODE_CONTAIN = 1;
 
     // ── Constructor ─────────────────────────────────────────────────────────────
@@ -469,17 +478,22 @@ public final class SequencesClustering {
         this.sequences = parseAndSortByLengthDesc(offsets, numSeqs);
         this.clusterIds = new int[numSeqs];
 
-        this.clusterCount = (mode == MODE_CONTAIN)
-                ? clusterContainment(numSeqs)
-                : useParallelClustering ? clusterParallel(numSeqs) : clusterSequential(numSeqs);
+        this.containK = containmentK((int) sequences[numSeqs / 2][1]);   // k from the median block length
+        final boolean pairwise = mode == MODE_CONTAIN;
+        final int byKmers = onOwnThreads(useParallelClustering, () -> clusterContainment(numSeqs, pairwise));
+        if (byKmers > 0) {
+            this.clusterCount = byKmers;
+        } else {
+            System.out.println("Too many k-mers in the repeats for one index: clustering by 4-mer composition instead (-contain keeps to k-mers, but is slow).");
+            this.clusterCount = cluster(numSeqs, useParallelClustering);
+        }
 
-        this.refClusterIds = new int[clusterCount];
-        if (numReferenceSeqs > 0) {
-            // Containment mode annotates off the containment k-mer index (built for every
-            // block during clustering); the profile mode uses the forward CSR vectors.
-            this.refClusterIds = (mode == MODE_PROFILE)
-                    ? matchClustersToReferences(numSeqs, clusterCount)
-                    : matchClustersToReferencesContainment(numSeqs, clusterCount);
+        if (numReferenceSeqs == 0) {
+            this.refClusterIds = new int[clusterCount];
+        } else if (byKmers > 0) {
+            this.refClusterIds = matchClustersToReferencesContainment(numSeqs, clusterCount);
+        } else {
+            this.refClusterIds = matchClustersToReferences(numSeqs, clusterCount);
         }
     }
 
@@ -1196,12 +1210,15 @@ public final class SequencesClustering {
     }
 
     // ── Clustering (shared greedy loop, sequential or parallel scan) ─────────────
-    private int clusterSequential(int numSeqs) {
-        return cluster(numSeqs, /* parallel */ false);
-    }
 
-    private int clusterParallel(int numSeqs) {
-        return cluster(numSeqs, /* parallel */ true);
+    /** Runs a step whose parallel streams use all processors, or one thread only (-normal). */
+    private static int onOwnThreads(boolean parallel, IntSupplier step) {
+        if (parallel) {
+            return step.getAsInt();
+        }
+        try (ForkJoinPool one = new ForkJoinPool(1)) {
+            return one.submit(step::getAsInt).join();
+        }
     }
 
     /**
@@ -1216,35 +1233,17 @@ public final class SequencesClustering {
      * Ids are COMPACT (a rejected singleton's id is reused) and the returned
      * value is the EXCLUSIVE upper bound (maxAssignedId + 1), matching the
      * original.
+     *
+     * <p>The blocks are sorted by length, so the seed is always the longest block left.
      */
     private int cluster(int numSeqs, boolean parallel) {
-        final int[] active = new int[numSeqs];
-        for (int j = 0; j < numSeqs; j++) {
-            active[j] = j;
-        }
-        return cluster(numSeqs, parallel, active, numSeqs, 2);
-    }
-
-    /**
-     * {@link #cluster} over a GIVEN candidate set, numbering on from a given id.
-     *
-     * <p>{@code active[0..activeLen)} must hold block indices whose clusterIds are
-     * still 0, ascending (so the seed, {@code active[0]}, is the longest of them —
-     * the blocks are length-desc sorted). Blocks outside that set are never read or
-     * written, so the pass can run over an arbitrary subset of blocks. {@code startCluster}
-     * is the highest id already handed out, so the first cluster this pass forms gets
-     * {@code startCluster + 1}.
-     *
-     * <p>Vectors are built for ALL blocks regardless: the CSR rows are indexed by
-     * block, and the cost is bounded by the palette, not the candidate count.
-     */
-    private int cluster(int numSeqs, boolean parallel,
-            int[] active, int activeLen, int startCluster) {
         buildKmerVectors(numSeqs);
         calibrateProfileFloors(numSeqs);
 
+        final int[] active = IntStream.range(0, numSeqs).toArray();
+        int activeLen = numSeqs;
         final int[] assignBuf = new int[numSeqs];     // reused; one slot per candidate
-        int nextCluster = startCluster;
+        int nextCluster = 2;
 
         while (activeLen > 0) {
             int seed = active[0];
@@ -1865,14 +1864,20 @@ public final class SequencesClustering {
      * reuses its id; the returned value is the exclusive upper bound. Only the
      * per-candidate test differs: a candidate joins the seed's cluster when a large
      * enough share of its k-mers occurs in the seed (see {@link #scanSeedContainment}).
+     *
+     * @param pairwise compare the k-mer sets pair by pair when there are too many for the index
+     * @return the exclusive upper bound of the ids, or 0 when there is no index and no
+     * {@code pairwise}
      */
-    private int clusterContainment(int numSeqs) {
-        this.containK = containmentK((int) sequences[numSeqs / 2][1]);   // k from the median block length
+    private int clusterContainment(int numSeqs, boolean pairwise) {
         final KmerIndex index = indexBlocks(numSeqs);
         if (index != null) {
             return clusterContainmentIndexed(numSeqs, index);
         }
-        // Too many k-mers or blocks for the index: compare the sets pair by pair instead.
+        if (!pairwise) {
+            return 0;
+        }
+        // Too many k-mers for the index: compare the sets pair by pair instead.
         buildContainmentSets(numSeqs);
 
         final int[] active = new int[numSeqs];

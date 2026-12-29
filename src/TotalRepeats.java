@@ -19,7 +19,7 @@ public class TotalRepeats {
     /** Release identifier, printed by -version, in the help header, at the start of
      *  every run and in the header of every annotation table, so that any output
      *  file can be traced to the build that produced it. */
-    public static final String VERSION = "4.5.0";
+    public static final String VERSION = "4.6.0";
 
     /** Boolean mode flags, canonical form: leading dashes stripped, lowercased. */
     private static final Set<String> KNOWN_FLAGS = Set.of(
@@ -123,7 +123,7 @@ public class TotalRepeats {
             boolean maskonly = false;      // The process of masking is performed without the use of clustering or annotation.
             boolean seqshow = false;
             boolean fastclustering = true; // Multithreaded clustering: ON by default; disabled by the -normal flag
-            int clusterMode = SequencesClustering.MODE_PROFILE;   // 4-mer composition profile (-vector, the default); -contain selects k-mer containment
+            int clusterMode = SequencesClustering.MODE_PROFILE;   // -vector, the default: shared k-mers; 4-mer composition when they do not fit in the index
             boolean readmask = false;       // reading masked FASTA for clustering and annotation
             boolean extupmask = false;      // extraction of the UPPER blocks of the masked chromosome contain unique sequences.
             boolean readgff = false;
@@ -173,10 +173,10 @@ public class TotalRepeats {
             if (flagSet.contains("normal")) { // Force single-threaded clustering. Clustering is multithreaded by default, which significantly accelerates grouping sequences into individual clusters; -normal disables that and uses the single-threaded path.
                 fastclustering = false;
             }
-            if (flagSet.contains("vector")) { // The 4-mer composition profile: cosine of raw 4-mer counts against a chance floor calibrated per run and per length class. This is the DEFAULT; the flag is still accepted so existing command lines keep working. Needs no per-block k-mer index and finds copies too diverged to share an exact k-mer — which containment cannot. No effect in -homology (which does not cluster).
+            if (flagSet.contains("vector")) { // The DEFAULT: shared k-mers and their order; 4-mer composition only when there are too many k-mers for the index. The flag is still accepted so existing command lines keep working. No effect in -homology (which does not cluster).
                 clusterMode = SequencesClustering.MODE_PROFILE;
             }
-            if (flagSet.contains("contain")) { // Cluster by asymmetric k-mer containment instead: groups size-disparate homologous blocks (a short element inside a long one) and reverse-complement copies. Checked after -vector, so -contain wins when both are given.
+            if (flagSet.contains("contain")) { // Shared k-mers and their order whatever their number. Checked after -vector, so -contain wins when both are given.
                 clusterMode = SequencesClustering.MODE_CONTAIN;
             }
             if (flagSet.contains("extunique")) { // write the UPPERCASE (unmasked) runs of a soft-masked input, filtered by -sln and -gap
@@ -485,18 +485,15 @@ public class TotalRepeats {
             "                       longest copies of a family, -msa=N the N longest, -msa=0 all",
             "  -nossr               Disable short tandem repeat (STR/SSR) detection (default: on)",
             "  -normal              Use single-threaded clustering (default: multithreaded, deterministic)",
-            "  -vector              Cluster by the 4-mer composition profile: cosine of raw 4-mer",
-            "                       counts against a chance floor calibrated from the run's own",
-            "                       data, per length class; long seeds are matched window by window.",
-            "                       This is the DEFAULT (the flag is accepted for compatibility).",
-            "                       Needs no per-block k-mer index and groups copies too diverged",
-            "                       to share an exact k-mer, which containment cannot",
-            "  -contain             Cluster by asymmetric k-mer containment instead. Groups blocks of",
-            "                       very different length (a short element contained in a long one)",
-            "                       and diverged copies whose shared k-mers keep their order, on",
-            "                       either strand. Costs ~8 bytes per distinct k-mer",
-            "                       per block, so a large combined run wants -Xmx; no effect in",
-            "                       -homology mode, which does not cluster",
+            "  -vector              Cluster by the k-mers that blocks share and by their order: groups",
+            "                       blocks of very different length (a short element contained in a",
+            "                       long one) and diverged copies, on either strand. This is the",
+            "                       DEFAULT (the flag is accepted for compatibility). Costs ~8 bytes",
+            "                       per distinct k-mer per block, so a large combined run wants -Xmx;",
+            "                       above 2.1 billion k-mers the 4-mer composition is compared instead",
+            "  -contain             The same measure, but by k-mers whatever their number (slow above",
+            "                       2.1 billion). Neither flag has an effect in -homology mode, which",
+            "                       does not cluster",
             "",
             "COMPARATIVE / PANGENOME OPTIONS (these four require a FOLDER as input;",
             "with a single file they are ignored and an ordinary single-file run is performed):",

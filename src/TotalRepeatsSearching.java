@@ -1023,7 +1023,7 @@ public final class TotalRepeatsSearching {
     private boolean MaskOnly;
     private boolean PairwiseMask = false;
     private int msaCopies = -1;         // -msa: copies aligned per family; -1 = off, 0 = all
-    private int clusterMode = SequencesClustering.MODE_PROFILE;   // 4-mer profile (-vector) by default; -contain selects containment
+    private int clusterMode = SequencesClustering.MODE_PROFILE;   // the default; see SequencesClustering
     private String filePath;
     private String ReportFilePath;
     private int[] refclust;

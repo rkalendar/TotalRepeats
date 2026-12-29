@@ -48,35 +48,29 @@ final class SharedRuns {
     /** Bases of {@code query}, given in the orientation of the container, that lie in shared runs. */
     int covered(String query) {
         final long[] q = codes(query, k);
-        long[] hits = new long[Math.max(16, q.length)];         // diagonal << 32 | query position
-        int n = 0;
+        final int[] edge = new int[query.length() + 1];          // +1 where a stretch starts, -1 after its end
+        final Diagonals diagonals = Diagonals.get(code.length + q.length);
+        final int[] last = diagonals.last, first = diagonals.first;
+        final int zero = diagonals.advance(q.length + MAX_GAP + 1);
         for (int i = 0; i < q.length; i++) {
             if (q[i] < 0) {
                 continue;
             }
             int places = 0;
             for (int p = head[slot(q[i])] - 1; p >= 0 && places < MAX_PLACES; p = next[p] - 1) {
-                if (code[p] == q[i]) {
-                    if (n == hits.length) {
-                        hits = Arrays.copyOf(hits, n * 2);
-                    }
-                    hits[n++] = ((long) p - i + q.length) << 32 | i;
-                    places++;
+                if (code[p] != q[i]) {
+                    continue;
                 }
-            }
-        }
-        Arrays.sort(hits, 0, n);
-
-        final int[] edge = new int[query.length() + 1];          // +1 where a run starts, -1 after its end
-        for (int from = 0, to; from < n; from = to) {
-            to = from + 1;
-            while (to < n && hits[to] >>> 32 == hits[from] >>> 32 && (int) hits[to] - (int) hits[to - 1] <= MAX_GAP) {
-                to++;
-            }
-            final int first = (int) hits[from], last = (int) hits[to - 1];
-            if (last - first >= k / 2) {                         // a lone k-mer may be chance
-                edge[first]++;
-                edge[last + k]--;
+                places++;
+                final int d = p - i + q.length;
+                final int before = last[d] - zero;               // the k-mer before this one on the diagonal
+                last[d] = zero + i;
+                if (before < 0 || i - before > MAX_GAP) {
+                    first[d] = i;
+                } else if (i - first[d] >= k / 2) {              // a lone k-mer may be chance
+                    edge[before - first[d] >= k / 2 ? before : first[d]]++;
+                    edge[i + k]--;
+                }
             }
         }
         int depth = 0, covered = 0;
@@ -85,6 +79,49 @@ final class SharedRuns {
             covered += (depth > 0) ? 1 : 0;
         }
         return covered;
+    }
+
+    /**
+     * The last shared k-mer and the start of the current run on every diagonal. A tandem
+     * array shares k-mers with another one on very many diagonals, so the k-mers are not
+     * collected and sorted, and the table is not cleared between queries: each query counts
+     * its positions from a number above all that were stored before.
+     */
+    private static final class Diagonals {
+
+        /** Tables up to this length are kept for the next query of the thread. */
+        private static final int KEPT = 1 << 21;
+        private static final ThreadLocal<Diagonals> OWN = ThreadLocal.withInitial(() -> new Diagonals(1 << 12));
+
+        final int[] last, first;
+        private int free = 1;
+
+        private Diagonals(int n) {
+            last = new int[n];
+            first = new int[n];
+        }
+
+        static Diagonals get(int n) {
+            Diagonals own = OWN.get();
+            if (own.last.length < n) {
+                own = new Diagonals((n <= KEPT) ? Math.min(KEPT, Math.max(n, 2 * own.last.length)) : n);
+                if (n <= KEPT) {
+                    OWN.set(own);
+                }
+            }
+            return own;
+        }
+
+        /** Reserves the next {@code n} numbers and returns the first of them. */
+        int advance(int n) {
+            if (free > Integer.MAX_VALUE - n) {
+                Arrays.fill(last, 0);
+                free = 1;
+            }
+            final int from = free;
+            free += n;
+            return from;
+        }
     }
 
     private static long[] codes(String s, int k) {
