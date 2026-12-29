@@ -42,7 +42,7 @@ public class LowComplexitySequence2 {
     // State
     // -----------------------------------------------------------------------
 
-    private byte[] mapb   = new byte[0];
+    private int    length = 0;
     private int[]  ibloks = new int[0];
     private int    totalssr = 0;
 
@@ -52,7 +52,7 @@ public class LowComplexitySequence2 {
 
     /**
      * Scans {@code seq} for SSR / low-complexity blocks and populates the
-     * internal state (map, block list, total length).
+     * internal state (block list, total length).
      *
      * @param seq          nucleotide sequence string
      * @param telomer      diversity threshold / gap-bridging length;
@@ -66,8 +66,8 @@ public class LowComplexitySequence2 {
 
         final byte[] b = simpleRepeatsMasking(seq.getBytes(StandardCharsets.US_ASCII), telomer);
 
-        mapb = new byte[b.length];
         final int n = b.length;
+        length = n;
         final ArrayList<Integer> blocks = new ArrayList<>(128);
 
         int i = 0;
@@ -103,7 +103,7 @@ public class LowComplexitySequence2 {
             i = e;
         }
 
-        // Store block pairs and build the map.
+        // Store block pairs.
         ibloks = new int[blocks.size()];
         for (int k = 0; k < blocks.size(); k++) {
             ibloks[k] = blocks.get(k);
@@ -111,10 +111,7 @@ public class LowComplexitySequence2 {
 
         totalssr = 0;
         for (int k = 0; k + 1 < ibloks.length; k += 2) {
-            final int s   = ibloks[k];
-            final int len = ibloks[k + 1];
-            totalssr += len;
-            Arrays.fill(mapb, s, s + len, (byte) AMBIGUOUS);
+            totalssr += ibloks[k + 1];
         }
     }
 
@@ -123,9 +120,13 @@ public class LowComplexitySequence2 {
         return Collections.singletonList(ibloks.clone());
     }
 
-    /** Returns a copy of the byte map (4 = SSR region, 0 = normal). */
+    /** Returns a new byte map of the sequence (4 = SSR region, 0 = normal). */
     public byte[] MapBytes() {
-        return mapb.clone();
+        final byte[] map = new byte[length];
+        for (int k = 0; k + 1 < ibloks.length; k += 2) {
+            Arrays.fill(map, ibloks[k], ibloks[k] + ibloks[k + 1], AMBIGUOUS);
+        }
+        return map;
     }
 
     /** Returns the flat array of (start, length) pairs for each SSR block. */

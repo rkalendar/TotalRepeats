@@ -19,7 +19,7 @@ public class TotalRepeats {
     /** Release identifier, printed by -version, in the help header, at the start of
      *  every run and in the header of every annotation table, so that any output
      *  file can be traced to the build that produced it. */
-    public static final String VERSION = "4.7.0";
+    public static final String VERSION = "4.8.0";
 
     /** Boolean mode flags, canonical form: leading dashes stripped, lowercased. */
     private static final Set<String> KNOWN_FLAGS = Set.of(
@@ -289,7 +289,7 @@ public class TotalRepeats {
                     }
 
                     if (combine > 0) {
-                        TotalRepeatsCombinedResult(combine, reffile, filelist, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, amask, fastclustering, clusterMode, msa, ssrdetect, outdir, panByFile);
+                        TotalRepeatsCombinedResult(combine, reffile, filelist, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, ssrdetect, outdir, panByFile);
                         return;
                     }
 
@@ -473,7 +473,8 @@ public class TotalRepeats {
             "",
             "ANALYSIS MODES:",
             "  -maskonly            Generate the soft-masked FASTA only; skip clustering, annotation",
-            "                       and figures (uses the least memory)",
+            "                       and figures (uses the least memory). Also with -collate",
+            "                       and -joint",
             "  -amask               Mask by seed-and-extend pairwise comparison of repeated k-mer",
             "                       occurrences instead of k-mer coverage: diverged copies are",
             "                       masked in full (slower). Also with -collate, -joint, -homology",
@@ -653,8 +654,8 @@ public class TotalRepeats {
 
     private static void TotalRepeatsCombinedResult(int combine, String reffile, String[] filelist,
             int kmer, int seqlen, int gap, int flanksshow, int imgx, boolean seqshow,
-            int width, int hight, boolean amask, boolean fst, int clusterMode, int msa, boolean ssr, String outdir,
-            boolean panByFile) throws IOException {
+            int width, int hight, boolean maskonly, boolean amask, boolean fst, int clusterMode, int msa,
+            boolean ssr, String outdir, boolean panByFile) throws IOException {
 
         long startTime = System.nanoTime();
 
@@ -747,6 +748,7 @@ public class TotalRepeats {
         s2.SetFlanks(flanksshow);
         s2.SetFileNames(fnms);
         s2.SetReportFile(combinedFile);
+        s2.SetMaskGenerate(maskonly);
         s2.SetPairwiseMask(amask);
         s2.SetSSRdetection(ssr);
         s2.SetClusterMode(clusterMode);

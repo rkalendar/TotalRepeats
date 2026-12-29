@@ -37,7 +37,7 @@ public class MaskingSequence implements RepeatMasker {
      * Mask repeat regions in a single sequence.
      *
      * @param seq DNA sequence (a/c/g/t/n; lower case, as FastaReader delivers it)
-     * @param ssrmsk per-base SSR mask; positions where ssrmsk[i] != 0 are
+     * @param str short tandem repeats, [start, length, ...], ascending; their bases are
      * excluded from coverage marking
      * @param kmer k-mer length
      * @param minLenSeq minimum repeat-block length to report
@@ -45,8 +45,8 @@ public class MaskingSequence implements RepeatMasker {
      * @return flat array of [start₀, len₀, start₁, len₁, …]
      */
     @Override
-    public int[] mask(String seq, byte[] ssrmsk, int kmer, int minLenSeq, int gap) {
-        return blocks(new String[]{seq}, new byte[][]{ssrmsk}, kmer, minLenSeq, gap)[0];
+    public int[] mask(String seq, int[] str, int kmer, int minLenSeq, int gap) {
+        return blocks(new String[]{seq}, new int[][]{str}, kmer, minLenSeq, gap)[0];
     }
 
     /**
@@ -67,15 +67,15 @@ public class MaskingSequence implements RepeatMasker {
      * sequence.
      *
      * @param seqs      individual sequences (chunks); each &lt; 2.1 Gb
-     * @param ssrmsk    per-chunk SSR mask (ssrmsk[c].length == seqs[c].length())
+     * @param str       the short tandem repeats of every chunk, in its own coordinates
      * @param kmer      k-mer length
      * @param minLenSeq minimum repeat-block length to report
      * @param gap       largest number of uncovered bases bridged between two runs
      * @return flat GLOBAL array [start0, len0, start1, len1, …] (long)
      */
     @Override
-    public long[] maskCombined(String[] seqs, byte[][] ssrmsk, int kmer, int minLenSeq, int gap) {
-        final int[][] local = blocks(seqs, ssrmsk, kmer, minLenSeq, gap);
+    public long[] maskCombined(String[] seqs, int[][] str, int kmer, int minLenSeq, int gap) {
+        final int[][] local = blocks(seqs, str, kmer, minLenSeq, gap);
         final long[] result = new long[Arrays.stream(local).mapToInt(u -> u.length).sum()];
         int p = 0;
         long off = 0;
@@ -100,7 +100,7 @@ public class MaskingSequence implements RepeatMasker {
     }
 
     /** The blocks of every sequence, in its own coordinates. */
-    private int[][] blocks(String[] seqs, byte[][] ssrmsk, int kmer, int minLenSeq, int gap) {
+    private int[][] blocks(String[] seqs, int[][] str, int kmer, int minLenSeq, int gap) {
         /*
          * Half-kmer sensitivity: blocks whose internal high-coverage span exceeds
          * kmer/2-1 are kept. This prevents very-short spurious repeats at the
@@ -111,7 +111,7 @@ public class MaskingSequence implements RepeatMasker {
         final LongAdder gaps = new LongAdder();
         final int[][] result = new int[seqs.length][];
         IntStream.range(0, seqs.length).parallel().forEach(c
-                -> result[c] = buildBlocks(repeatedWindows(repeated, seqs[c], kmer, gaps), ssrmsk[c],
+                -> result[c] = buildBlocks(repeatedWindows(repeated, seqs[c], kmer, gaps), str[c],
                         seqs[c].length(), kmer, minLenSeq, top, gap));
         gapsLen = gaps.sum();
         repeatsLen = 0;
@@ -163,12 +163,14 @@ public class MaskingSequence implements RepeatMasker {
      * exactly where the repeat does. Retained runs separated by at most
      * {@code gap} bases are merged into one block.
      */
-    private static int[] buildBlocks(long[] windows, byte[] ssrmsk, int len, int kmer, int minLenSeq, int top, int gap) {
+    private static int[] buildBlocks(long[] windows, int[] str, int len, int kmer, int minLenSeq, int top, int gap) {
         final long over = (1L << kmer) - 1;        // the windows that start at the last k bases
         int[] blocks = new int[64];                // first and last base of every block
         int n = 0;
         long recent = 0;                           // bit j: the window that starts j bases back is repeated
         int start = -1, high = 0;                  // of the current run
+        int s = 0;                                 // the STR at or after base i is str[s] .. strEnd - 1
+        int strStart = (str.length > 0) ? str[0] : len, strEnd = (str.length > 0) ? str[0] + str[1] : len;
         for (int i = 0; i <= len; i++) {
             if (recent == 0 && start < 0 && (i & 63) == 0) {
                 while (i + 64 <= len && windows[i >>> 6] == 0) {
@@ -178,7 +180,12 @@ public class MaskingSequence implements RepeatMasker {
             int coverage = 0;
             if (i < len) {
                 recent = ((recent << 1) | (windows[i >>> 6] >>> i & 1)) & over;
-                coverage = (ssrmsk[i] == 0) ? 2 * Long.bitCount(recent) : 0;
+                while (i >= strEnd) {
+                    s += 2;
+                    strStart = (s < str.length) ? str[s] : len;
+                    strEnd = (s < str.length) ? str[s] + str[s + 1] : len;
+                }
+                coverage = (i < strStart) ? 2 * Long.bitCount(recent) : 0;
             }
             if (coverage > HIGH_COV_THRESHOLD) {
                 if (start < 0) {

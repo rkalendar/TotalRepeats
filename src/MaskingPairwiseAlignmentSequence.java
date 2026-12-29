@@ -35,8 +35,8 @@ public class MaskingPairwiseAlignmentSequence implements RepeatMasker {
     }
 
     @Override
-    public int[] mask(String seq, byte[] ssrmsk, int kmer, int minLenSeq, int gap) {
-        long[] blocks = maskCombined(new String[]{seq}, new byte[][]{ssrmsk}, kmer, minLenSeq, gap);
+    public int[] mask(String seq, int[] strBlocks, int kmer, int minLenSeq, int gap) {
+        long[] blocks = maskCombined(new String[]{seq}, new int[][]{strBlocks}, kmer, minLenSeq, gap);
         int[] out = new int[blocks.length];
         for (int i = 0; i < out.length; i++) {
             out[i] = (int) blocks[i];
@@ -45,7 +45,7 @@ public class MaskingPairwiseAlignmentSequence implements RepeatMasker {
     }
 
     @Override
-    public long[] maskCombined(String[] seqs, byte[][] ssrmsk, int kmer, int minLenSeq, int gap) {
+    public long[] maskCombined(String[] seqs, int[][] strBlocks, int kmer, int minLenSeq, int gap) {
         if (kmer < 1 || kmer > LongCountSet.MAX_KMER) {
             throw new IllegalArgumentException("-amask requires a k-mer of 1 to " + LongCountSet.MAX_KMER);
         }
@@ -64,9 +64,11 @@ public class MaskingPairwiseAlignmentSequence implements RepeatMasker {
         gapsLen = 0;
         int at = 1;
         for (int c = 0; c < seqs.length; c++) {
+            for (int s = 0; s < strBlocks[c].length; s += 2) {
+                Arrays.fill(str, at + strBlocks[c][s], at + strBlocks[c][s] + strBlocks[c][s + 1], true);
+            }
             for (int i = 0, n = seqs[c].length(); i < n; i++, at++) {
                 b[at] = Tables.dx2[seqs[c].charAt(i)];
-                str[at] = ssrmsk[c][i] != 0;
                 if (b[at] == GAP) {
                     gapsLen++;
                 }
