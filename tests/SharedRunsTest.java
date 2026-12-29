@@ -46,17 +46,22 @@ final class SharedRunsTest {
                 new SharedRuns(tandem, K).covered(tandem.substring(500, 2200)));
 
         // Against the plain definition, on random, diverged and tandem text, one instance after another.
-        int differ = 0, covered = 0;
+        int differ = 0, covered = 0, undecided = 0;
         for (int t = 0; t < 300; t++) {
             String base = dna(rnd, 40 + rnd.nextInt(400));
             String container = (t % 3 == 0) ? mutate(rnd, base.substring(0, 40).repeat(1 + rnd.nextInt(30)), 0.1, 0.01)
                     : dna(rnd, rnd.nextInt(200)) + base + dna(rnd, rnd.nextInt(200)) + base;
             String query = mutate(rnd, (t % 3 == 0) ? base.substring(0, 40).repeat(1 + rnd.nextInt(20)) : base, 0.15, 0.01);
             int want = plain(container, query);
-            differ += (new SharedRuns(container, K).covered(query) == want) ? 0 : 1;
+            SharedRuns built = new SharedRuns(container, K);
+            differ += (built.covered(query) == want) ? 0 : 1;
+            for (int bases : new int[]{1, query.length() / 2, want, want + 1, query.length()}) {
+                undecided += (built.covers(query, bases) == (want >= bases)) ? 0 : 1;
+            }
             covered += (want > 0) ? 1 : 0;
         }
         TestRunner.eq("the runs are those of the plain definition", 0, differ);
+        TestRunner.eq("stopping early gives the same answer", 0, undecided);
         TestRunner.ok("the fixture has shared runs", covered > 150);
 
         // Regression: all pairs of k-mers of two tandem arrays were collected and sorted.

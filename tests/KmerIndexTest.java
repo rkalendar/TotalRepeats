@@ -65,6 +65,41 @@ final class KmerIndexTest {
             TestRunner.eq("the same while items are being removed, k = " + k, 0, bad);
             TestRunner.eq("set sizes count every k-mer, k = " + k, sets[1].length, live.size(1));
         }
+        // Many k-mers, most of them in a few narrow ranges, the sets in no order.
+        long[][] sets = new long[40][];
+        for (int i = 0; i < sets.length; i++) {
+            long[] codes = new long[3000];
+            for (int j = 0; j < codes.length; j++) {
+                codes[j] = (j % 4 == 0) ? rnd.nextLong(1L << 22) : (1L << 21) + rnd.nextInt(6000);
+            }
+            sets[i] = SequencesClustering.hashDedup(codes, codes.length);
+        }
+        KmerIndex skewed = KmerIndex.build(sets.length, 11, 2, 120000, i -> sets[i]);
+        KmerIndex.Tally tally = new KmerIndex.Tally(sets.length);
+        int bad = 0;
+        for (int q = 0; q < sets.length; q++) {
+            skewed.count(skewed.locate(sets[q]), tally);
+            for (int i = 0; i < sets.length; i++) {
+                long[] sorted = sets[i].clone();
+                Arrays.sort(sorted);
+                bad += (i == q || tally.same[i] == shared(sets[q], sorted, 11, false)) ? 0 : 1;
+                bad += (i == q || tally.opposite[i] == shared(sets[q], sorted, 11, true)) ? 0 : 1;
+            }
+            tally.clear();
+        }
+        TestRunner.eq("unevenly spread k-mers are found", 0, bad);
+
+        bad = 0;
+        for (int m : new int[]{0, 1, 2, 15, 16, 17, 1000, 4096, 50, SequencesClustering.MAX_HASHED, SequencesClustering.MAX_HASHED + 1}) {
+            for (int range : new int[]{1, 1 + m / 3, 1 << 22}) {
+                long[] a = rnd.longs(m, 0, range).toArray();
+                long[] want = Arrays.stream(a).sorted().distinct().toArray();
+                long[] got = SequencesClustering.hashDedup(a, m);
+                Arrays.sort(got);
+                bad += Arrays.equals(want, got) ? 0 : 1;
+            }
+        }
+        TestRunner.eq("distinct k-mers without sorting", 0, bad);
         TestRunner.ok("an index of no k-mers finds nothing",
                 KmerIndex.build(3, 11, 1, 0, i -> new long[0]).locate(new long[]{1, 2, 3}).length == 0);
         TestRunner.ok("k-mers and items that do not fit in a word are refused",
