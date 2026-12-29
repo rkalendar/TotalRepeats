@@ -155,6 +155,7 @@ public final class TestRunner {
         guard("SeqStore", SeqStoreTest::run);
         guard("LongIntHashMap", LongIntHashMapTest::run);
         guard("LongCountSet", LongCountSetTest::run);
+        guard("RepeatedKmers", RepeatedKmersTest::run);
         guard("MaskResult", MaskResultTest::run);
         guard("MaskingSequence", MaskingSequenceTest::run);
         guard("MaskingPairwiseAlignmentSequence", MaskingPairwiseAlignmentSequenceTest::run);
