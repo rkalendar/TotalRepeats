@@ -570,7 +570,7 @@ End-to-end wall-clock times of complete default runs — STR detection, k-mer ma
 | 16 plastid genomes, `-collate` (per-file masking, joint clustering, pangenome report) | 2.64 Mb in total | — | 1078 / 26 | 2.0 s | — |
 | 16 plastid genomes, `-joint` (one shared k-mer table over all files) | 2.64 Mb in total | — | 2327 / 104 | 3.1 s | — |
 
-Detection and masking take under three seconds even for the 15 Mb chromosome; the rest of a run is mostly clustering, whose cost grows with the number of repeat blocks rather than with sequence length (the repeat-rich insect chromosome yields 6200 blocks), plus figure rendering. `-joint` reports many more blocks than `-collate` on the same plastid set because a sequence present once in each genome is a repeat across the set, which is exactly what that mode is for. All runs completed within a 1.5 GB heap.
+Detection and masking take under three seconds even for the 15 Mb chromosome; the rest of a run is mostly clustering, whose cost grows with the number of repeat blocks rather than with sequence length (the repeat-rich insect chromosome yields 6200 blocks), plus figure rendering. `-joint` reports many more blocks than `-collate` on the same plastid set because a sequence present once in each genome is a repeat across the set, which is exactly what that mode is for. All runs completed within a 1.5 GB heap. The table was measured with release 4.6.0. In 4.6.1 only the *Nomada* chromosome, which has long tandem arrays, is faster: in a direct comparison a complete run took 7.1 s instead of 8.7 s, on a day when 4.6.0 was slower than in the table.
 
 #### Choosing a measure
 
@@ -1008,6 +1008,11 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 ---
 
 ## Release notes
+
+**4.6.1** — Faster clustering; families, masks and all other results are those of 4.6.0.
+
+- *Tandem arrays.* The comparison of two long arrays stops as soon as it is decided, and the longest arrays are taken first, each by the next free thread. On *Nomada hirtipes* chromosome 10 clustering takes 1.6 s instead of 2.8 s and a complete run 7.1 s instead of 8.7 s (medians of five, both releases measured in turn). Genomes without long arrays take as long as before.
+- *K-mer index.* A k-mer is found in about half the time, and the k-mers of a block are no longer sorted for it. The heap needed is the same.
 
 **4.6.0** — The default measure also gathers diverged copies. Its families differ from 4.5.0; the families of `-contain` and all masks are the same.
 
