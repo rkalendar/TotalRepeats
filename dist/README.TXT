@@ -1,31 +1,89 @@
-To distribute this project, zip up the dist folder (including the lib folder) and distribute the ZIP file.
+TotalRepeats 4.6.0
+Self-calibrated, alignment-free discovery and pangenome comparison of repeat families.
+An integrated genome-wide platform for rapid de novo identification, classification,
+annotation, comparative (pangenome) analysis and visualization of repetitive elements.
 
-To run the project from the command line. Command-line options, separated by spaces. 
+Author:  Ruslan Kalendar (ruslan.kalendar@helsinki.fi)
+Source:  https://github.com/rkalendar/TotalRepeats
+Online:  https://digitalgens.org/repeats.html
+License: GNU GPL v3.0 or later (LICENSE.txt)
 
-The executive file is in the dist directory, which can be copied to any location. 
-Go to the target folder and type the following; an individual file or a file folder can be specified.
+Full documentation: README.md (this folder) and TotalRepeats_Run_Guide.docx.
 
-To run the project from the command line, go to the dist folder and type the following:
 
-java -jar TotalRepeats.jar <target_file_path/Folder_path> -help >help.txt
+REQUIREMENTS
+  Java 26 or later (https://www.oracle.com/java/technologies/downloads/).
+  Nothing else: TotalRepeats is a single JAR with no external dependencies,
+  no database and no build step. Windows, Linux and macOS.
 
-For large chromosomes exceeding 100 Mbp in size, the software requires a minimum of 32 GB of system memory to ensure optimal performance. 
-Users must allocate the desired amount of memory by specifying the initial Java heap size using the -Xms flag. 
-For example, to allocate 32 GB of memory, the following command should be used: 
 
-java -jar -Xms32g TotalRepeats.jar <inputfile/folder> <outputfolder>
+BASIC USAGE
+  java -jar TotalRepeats.jar <input_file_or_folder> [options]
 
-java -jar -Xms32g C:\TotalRepeats\dist\TotalRepeats.jar E:\Genomes\T2T-CHM13v2.0\ -out=E:\report\
+  The input (a FASTA file, or a folder of FASTA files) is always the first
+  argument. Options follow in any order; names are case-insensitive and the
+  leading dash is optional (kmer=19, -kmer=19 and --KMER=19 are equivalent).
+  Run with no arguments or with -help for the full usage guide.
 
-This parameter sets the initial heap size allocated to the Java Virtual Machine (JVM). In this example, -Xms32g tells the JVM to allocate 32 gigabytes of memory at startup. This is especially important for processing large genomes, as it helps prevent memory-related errors and ensures efficient performance during analysis. 
-Optional: -Xmx flag. The -Xmx parameter defines the maximum heap size that the JVM is allowed to use. For example, -Xmx64g would allow the program to use up to 64 GB of RAM if needed. If not specified, the JVM uses a platform-dependent default maximum, which may be insufficient for large-scale analyses:
+  Large inputs: give the JVM enough heap, e.g.
+  java -Xms16g -Xmx32g -jar TotalRepeats.jar genome.fasta
 
-java -Xms32g -Xmx64g TotalRepeats.jar <inputfile/folder> <outputfolder>
 
-The comparative analysis mode, activated via the -combine flag, is specifically designed for genome-wide comparison of two or more input sequences. Example usage: 
+EXAMPLES
+  java -jar TotalRepeats.jar genome.fasta
+  java -jar TotalRepeats.jar genome.fasta -seqshow -flanks=100
+  java -jar TotalRepeats.jar genome.fasta -kmer=18 -sln=100
+  java -jar TotalRepeats.jar genome.fasta -lib=/path/to/library.fasta
+  java -jar TotalRepeats.jar /path/to/genomes/ -collate -out=/path/to/report/
+  java -jar TotalRepeats.jar /path/to/genomes/ -homology
 
-java -jar TotalRepeats.jar <inputfile/folder> -combine -out=E:\report\
 
-Additionally, repetitive sequences can be annotated using a user-defined reference database. Users may import established repositories such as GIRI (https://www.girinst.org/) or construct custom databases tailored to specific research needs. To enable reference-based annotation, the -lib=<file_path> flag should be specified: 
+COMMON OPTIONS                                            default
+  -kmer=N        k-mer size for repeat detection (9-21)   19
+  -sln=N         minimum repeat block length, bp          80
+  -gap=N         largest gap bridged inside a block       2 x kmer
+  -flanks=N      flank length added to -seqshow output    0
+  -seqshow       write repeat sequences into the table    off
+  -msa, -msa=N   align each family to its seed, write aligned   off
+                 FASTA and consensus (500 / N longest copies, 0 = all)
+  -nossr         disable short tandem repeat detection    detection on
+  -maskonly      soft-masked FASTA only                   off
+  -lib=<path>    annotate families against a FASTA library (Repbase, Dfam, custom)
+  -out=<path>    output folder                            folder of the input
+  -image=WxH     figure size in pixels                    automatic
+  -imgx=N        figure width scale (1-30)                10
+  -contain       cluster by shared k-mers whatever their number (default: by
+                 4-mer composition above 2.1 billion k-mers)
+  -normal        single-threaded clustering               multithreaded
 
-java -jar -Xms16g -Xmx32g C:\TotalRepeats\dist\TotalRepeats.jar E:\Genomes\T2T-CHM13v2.0\ -lib=C:\TotalRepeats\test\humsub.ref
+COMPARATIVE MODES (the input must be a folder)
+  -collate       mask each file on its own, cluster all files jointly
+  -joint         one shared k-mer table over all files, then joint clustering
+  -combinemask   joint clustering of previously masked (.msk) files
+  -homology      mask everything homologous within or between the files;
+                 what remains is unique to each sequence
+  Every comparative run writes per-file reports, a combined report and a
+  pangenome report (core / accessory / unique families, rarefaction and
+  Heaps' law, genomic fluidity, Jaccard and Bray-Curtis distances with a UPGMA
+  tree and its bootstrap support, presence patterns, copy-number variation,
+  matrices and an SVG figure).
+
+OTHER UTILITIES
+  -readmask      re-cluster and redraw an existing soft-masked FASTA
+  -readgff       redraw figures from an existing annotation table
+  -extract       split a multi-record FASTA into one file per record
+  -extunique     write the unmasked (unique) stretches of a masked FASTA
+  -maskscomp     compare masks produced by different tools
+  -version       print the release identifier
+
+
+OUTPUT
+  <input>.gff    tab-delimited repeat annotation table (one row per block)
+  <input>.msk    soft-masked FASTA (repeats in lower case)
+  <input>.png    repeat landscape, raster
+  <input>.svg    repeat landscape, vector
+  <input>_N_msa/family_<ClusterID>.fasta, <input>_N.consensus.fasta
+                 family alignments and consensus sequences (with -msa)
+  report_pangenome.txt / .tsv / _bp.tsv / _distance.tsv / .nwk / .svg
+                 pangenome report of a comparative run
+  A multi-record FASTA gets one set of outputs per record (<input>_N.*).
