@@ -18,6 +18,7 @@ final class SequencesClusteringTest {
         windowScan(rnd);
         containment(rnd);
         divergedCopies(rnd);
+        defaultMeasure(rnd);
     }
 
     /** Which calibration windows hold a common k-mer. */
@@ -203,6 +204,57 @@ final class SequencesClusteringTest {
             String how = limit < 0 ? " (pairwise)" : " (index)";
             TestRunner.eq("diverged copies join with their strand, a partial one does not" + how, want, c.getClusterIds());
             TestRunner.eq("a diverged library entry names them" + how, 2, c.getReferenceIds()[3]);
+        }
+        for (boolean parallel : new boolean[]{true, false}) {
+            SequencesClustering c = new SequencesClustering(store, lib, offsets.clone(), parallel, SequencesClustering.MODE_PROFILE);
+            String how = parallel ? "" : " (one thread)";
+            TestRunner.eq("the default measure gathers them too" + how, want, c.getClusterIds());
+            TestRunner.eq("and gives them the library name" + how, 2, c.getReferenceIds()[3]);
+        }
+    }
+
+    /** The default measure goes by k-mers, and by composition alone when there is no index for them. */
+    private static void defaultMeasure(Random rnd) {
+        StringBuilder sb = new StringBuilder();
+        List<Long> blocks = new ArrayList<>();
+        String[] unit = {dna(rnd, 1500), dna(rnd, 1400)};
+        for (int i = 0; i < 24; i++) {
+            sb.append(dna(rnd, 600));
+            blocks.add((long) sb.length());
+            String copy = mutate(rnd, unit[i % 2], 4);
+            blocks.add((long) copy.length());
+            sb.append(i % 3 == 0 ? Dna.ComplementDNA(copy) : copy);
+        }
+        long[] offsets = blocks.stream().mapToLong(Long::longValue).toArray();
+        SeqStore store = new SeqStore(new String[]{sb.toString()});
+        long before = SequencesClustering.containmentIndexLimit;
+        for (long limit : new long[]{before, -1}) {
+            SequencesClustering.containmentIndexLimit = limit;
+            try {
+                SequencesClustering c = new SequencesClustering(store, unit, offsets.clone(), true, SequencesClustering.MODE_PROFILE);
+                String how = limit < 0 ? " (composition alone)" : "";
+                int[] ids = c.getClusterIds();
+                long[][] at = c.getSequenceOffsets();
+                int members = 0, mixed = 0;
+                for (int i = 0; i < ids.length; i++) {
+                    members += (ids[i] != 0) ? 1 : 0;
+                    for (int j = 0; j < i; j++) {        // copies of the two units alternate
+                        mixed += (ids[i] != 0 && Math.abs(ids[i]) == Math.abs(ids[j])
+                                && (blocks.indexOf(at[i][0]) / 2 + blocks.indexOf(at[j][0]) / 2) % 2 != 0) ? 1 : 0;
+                    }
+                }
+                TestRunner.ok("most copies have a family" + how + ": " + members, members >= (limit < 0 ? 18 : 24));
+                if (limit >= 0) {                  // composition may join unrelated blocks of so small an input
+                    TestRunner.eq("no family holds both units", 0, mixed);
+                    int[] names = c.getReferenceIds();
+                    TestRunner.ok("the families are named", names.length == 5 && names[3] == 1 && names[4] == 2);
+                    SequencesClustering k = contain(store, unit, offsets, before);
+                    TestRunner.eq("the default finds the families of -contain", k.getClusterIds(), ids);
+                    TestRunner.eq("and names them alike", k.getReferenceIds(), names);
+                }
+            } finally {
+                SequencesClustering.containmentIndexLimit = before;
+            }
         }
     }
 
