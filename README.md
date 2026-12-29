@@ -450,17 +450,20 @@ Up to release 4.5.0 composition did all the work under `-vector`. Containment pu
 
 Blocks are those that are not STRs. "Confirmed" is the share of seed–member pairs, all or a random 300, in which a local alignment covers at least half of the member.
 
-> **Which release was measured.** The table above and the complete run times under [Measured runtimes](#measured-runtimes) are those of release 4.6.0. The rest of the [Benchmark](#benchmark-sensitivity-and-speed-on-simulated-genomes) was measured with release 4.4.0, except the scores of `-contain`, which are those of release 4.5.0. The validation below and the counts under [The two flags](#the-two-flags) were obtained before release 4.3.0, which changed the block ends and the merging of blocks (see [Release notes](#release-notes)), so current runs give different counts. In all of these `-vector` stands for composition alone, the default up to release 4.5.0.
+> **Which release was measured.** All figures between here and the Benchmark, the table above and the complete run times under [Measured runtimes](#measured-runtimes) are those of release 4.6.0. The rest of the [Benchmark](#benchmark-sensitivity-and-speed-on-simulated-genomes) was measured with release 4.4.0, except the scores of `-contain`, which are those of release 4.5.0.
 
-**Validation against alignment.** Grouping more blocks is not by itself a measure of quality — a loose threshold inflates it with noise — so the families were checked against evidence independent of both measures: whether a member shares exact 25-mers with its family's seed (the probability that a given 25-mer matches at a given position under a uniform base model is 4⁻²⁵), adjudicated by Smith–Waterman local alignment (match +2, mismatch −3, gap open/extend −5/−2, both orientations) against a null built by shuffling the seed, calling a pair homologous when it scores at least twice its own shuffled null. On `MF782455` (a 1.4 Mb viral genome; 765 non-SSR blocks, median block length 190 bp; default parameters `kmer=19`, `sln=80`):
+**Validation against alignment.** Grouping more blocks is not by itself a measure of quality — a loose threshold inflates it with noise — so the families were checked against evidence independent of both measures. The first is whether a member shares an exact 25-mer with the seed of its family (the probability that a given 25-mer matches at a given position under a uniform base model is 4⁻²⁵). The second is Smith–Waterman local alignment (match +2, mismatch −3, a gap of *n* bases −(5 + 2*n*), both orientations): a pair is confirmed when it scores at least twice as high as the best of five shuffled copies of the seed. Both measures were given the same blocks, those that are not STRs, found with default parameters (`kmer=19`, `sln=80`):
 
-| Measure | blocks clustered | members with 25-mer evidence | pairs confirmed by Smith–Waterman (random sample of 50) |
-|---|---|---|---|
-| `-vector`, fixed-threshold version of release 3 | 205 | 67 | 52 % (26/50) |
-| `-vector`, self-calibrated (default up to release 4.5.0) | 436 | **354** | **98 %** (49/50) |
-| `-contain` | 465 | 365 | 100 % (50/50) |
+| Genome | Measure | Blocks in families | Members beside the seed | Members sharing a 25-mer | Pairs confirmed by alignment |
+|---|---|---|---|---|---|
+| `MF782455`, 507 blocks | composition | 275 | 219 | 217 | 218 of 219 |
+| | **containment** | **413** | **357** | 317 | 356 of 357 |
+| `NC_014649`, 107 blocks | composition | 49 | 35 | 26 | 35 of 35 |
+| | **containment** | **77** | **63** | 45 | 63 of 63 |
+| `ch3_MG8`, 510 blocks | composition | 449 | 384 | 337 | 137 of 150 |
+| | **containment** | **468** | **404** | 366 | 150 of 150 |
 
-The middle column counts members sharing exact 25-mer evidence with their seed; the right-hand column is the Smith–Waterman verdict over a random sample of seed–member pairs. Against the earlier fixed-threshold version, the self-calibrated measure recovers about five times as many verified homologous members at close to `-contain`'s precision. The gain is genome-dependent: on `NC_014649` it groups 75 blocks to `-contain`'s 48, and 40 member–seed pairs drawn at random from those 75 were all confirmed homologous by alignment (40/40), although only about half of the 75 share a 25-mer with their seed — composition recognises copies diverged past sharing any exact k-mer. On a 6.6 Mb chromosome of *Pyricularia oryzae* (`ch3_MG8`) it groups 600 blocks at 88 % confirmed, against 384 at 50 % for the fixed-threshold version.
+On the two viral genomes all pairs were aligned, on the 6.6 Mb chromosome of *Pyricularia oryzae* (`ch3_MG8`) a random 150 for each measure. Containment finds more members on every genome, and no more of its pairs fail. It also recognises copies that have diverged past sharing a 25-mer: 40 of its 357 members on `MF782455` and 18 of 63 on `NC_014649` share none with their seed, and alignment confirms all of them but one. This test asks only whether two blocks are related. The table of the seven genomes asks more, that the alignment covers half of the member, and its percentages are therefore lower.
 
 #### Asymmetric k-mer containment (the default and `-contain`)
 
@@ -490,12 +493,12 @@ java -Xms16g -Xmx32g -jar TotalRepeats.jar /path/to/genomes/ -joint
 java -Xms16g -Xmx32g -jar TotalRepeats.jar /path/to/genomes/ -joint -contain
 ```
 
-Earlier measurement (before release 4.3.0, `-vector` by composition alone) with default parameters (`kmer=19`, `sln=80`) on `MF782455` and on 16 plastid genomes run with `-collate`:
+Blocks and families with default parameters (`kmer=19`, `sln=80`), STRs not counted, on `MF782455` and on 16 plastid genomes run with `-collate`:
 
-| Mode | MF782455 | 16 plastid genomes, `-collate` |
+| Measure | `MF782455` | 16 plastid genomes, `-collate` |
 |---|---|---|
-| `-vector` | 436 blocks / 74 clusters | 176 / 41 |
-| `-contain` | 465 / 92 | 179 / 31 |
+| Containment: the default and `-contain` | 413 blocks / 56 families | 169 / 26 |
+| Composition: the default up to release 4.5.0 | 275 / 56 | 166 / 38 |
 
 #### Benchmark: sensitivity and speed on simulated genomes
 
@@ -1061,7 +1064,7 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 **4.1.0** — Pangenome analysis rebuilt. The report of `-collate`, `-joint` and `-combinemask` treats each input file as one genome (`-pangroup=record` restores one genome per record) and adds the four-tier core / soft-core / shell / cloud classification, exact rarefaction curves with a Heaps' law fit, Jaccard and Bray–Curtis distances with a UPGMA tree in Newick format, presence patterns, copy-number variation and a four-panel SVG figure. New files: `_pangenome_bp.tsv`, `_pangenome_distance.tsv`, `_pangenome.nwk`, `_pangenome.svg`. Numbers are written with a `.` decimal separator whatever the system locale.
 
 **4.0** —
-- *Self-calibrated clustering.* The 4-mer composition measure (`-vector`, now the default) compares raw 4-mer counts by cosine against a chance floor calibrated per length scale from the run's own data and matches long seeds window by window; on `MF782455` this raised the share of grouped pairs confirmed by Smith–Waterman from 52 % to 98 % while grouping five times as many verified homologous members (see [Clustering measures](#clustering-measures)). `-contain` selects exact-k-mer containment instead.
+- *Self-calibrated clustering.* The 4-mer composition measure (`-vector`, now the default) compares raw 4-mer counts by cosine against a chance floor calibrated per length scale from the run's own data and matches long seeds window by window; on `MF782455` this raised the share of grouped pairs confirmed by Smith–Waterman from 52 % to 98 % while grouping five times as many verified homologous members, as measured at that time. `-contain` selects exact-k-mer containment instead.
 - *Pangenome-scale comparative runs.* `-collate`, `-joint` and `-combinemask` concatenate their inputs virtually and address them with 64-bit coordinates, so the combined input is no longer capped at ~2.1 GB (`Requested string length exceeds VM limit`).
 - *Per-file reports in every comparative mode*, as exact slices of the joint clustering, so a family keeps the same `ClusterID`, colour and label in every view; the combined image is written as SVG.
 - *Multithreaded clustering by default*, deterministic and independent of the thread count; `-normal` selects the single-threaded path.
