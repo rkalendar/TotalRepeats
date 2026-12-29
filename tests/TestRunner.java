@@ -157,7 +157,10 @@ public final class TestRunner {
         guard("LongCountSet", LongCountSetTest::run);
         guard("MaskResult", MaskResultTest::run);
         guard("MaskingSequence", MaskingSequenceTest::run);
+        guard("KmerIndex", KmerIndexTest::run);
+        guard("SequencesClustering", SequencesClusteringTest::run);
         guard("PangenomeAnalysis", PangenomeAnalysisTest::run);
+        guard("PngWriter", PngWriterTest::run);
         guard("FamilyAligner", FamilyAlignerTest::run);
         guard("CLI", CliTest::run);
 

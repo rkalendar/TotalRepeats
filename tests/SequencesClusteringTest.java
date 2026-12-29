@@ -1,0 +1,198 @@
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Random;
+
+/** The fast paths of the clustering against their plain definitions. */
+final class SequencesClusteringTest {
+
+    private static final int DIMS = 238;
+
+    private SequencesClusteringTest() {
+    }
+
+    static void run() {
+        TestRunner.suite("SequencesClustering");
+        Random rnd = new Random(3);
+        sharing(rnd);
+        windowScan(rnd);
+        containment(rnd);
+    }
+
+    /** Which calibration windows hold a common k-mer. */
+    private static void sharing(Random rnd) {
+        final int windows = 130;                       // three words of the bit rows
+        final int perWindow = 40;
+        long[][] key = new long[windows][perWindow];
+        long[][] tagged = new long[windows][perWindow];
+        for (int w = 0; w < windows; w++) {
+            for (int i = 0; i < perWindow; i++) {
+                key[w][i] = (i < 2) ? w % 3 : rnd.nextInt(60000);     // a few shared, some repeated
+                if (w % 5 == 0 && i < 2) {
+                    key[w][i] = 100000 + w;                           // twice in one window only
+                }
+                if (i > 30) {
+                    key[w][i] <<= 34;                                 // other partitions of the sort
+                }
+                tagged[w][i] = key[w][i] << SequencesClustering.WINDOW_BITS | w;
+            }
+        }
+        long[][] got = SequencesClustering.markSharing(windows, windows * perWindow, w -> tagged[w].clone());
+        int wrong = 0, yes = 0;
+        for (int a = 0; a < windows; a++) {
+            for (int b = 0; b < windows; b++) {
+                if (a == b) {
+                    continue;
+                }
+                final long[] other = key[b];
+                boolean want = Arrays.stream(key[a]).anyMatch(x -> Arrays.stream(other).anyMatch(y -> x == y));
+                boolean is = (got[a][b >>> 6] >>> b & 1L) != 0;
+                wrong += (want == is) ? 0 : 1;
+                yes += want ? 1 : 0;
+            }
+        }
+        TestRunner.eq("windows sharing a k-mer are found by the sort", 0, wrong);
+        TestRunner.ok("the fixture has both kinds of pairs", yes > 100 && yes < windows * (windows - 1) - 100);
+    }
+
+    /** The scan with early rejection decides as the full cosine, also right at the floor. */
+    private static void windowScan(Random rnd) {
+        int differ = 0, hits = 0, atFloor = 0;
+        for (int t = 0; t < 600; t++) {
+            int scale = (t % 4 == 0) ? 60000 : 6;          // large counts leave the int range
+            int nWin = (t % 3 == 0) ? 1 + rnd.nextInt(2) : 9;   // sparse and dense route
+            int[][] windows = new int[nWin][DIMS];
+            for (int[] w : windows) {
+                fill(rnd, w, scale);
+            }
+            int[] cand = new int[DIMS];
+            fill(rnd, cand, scale);
+            if (t % 5 == 0) {
+                Arrays.fill(cand, rnd.nextInt(200), DIMS, 0);           // no counts beyond some slot
+            }
+            int[][] c = sparse(cand);
+            if (c[0].length < 8) {
+                continue;
+            }
+            double best = 0;
+            for (int[] w : windows) {
+                int[][] s = sparse(w);
+                best = Math.max(best, SequencesClustering.cosineMerge(s[0], s[1], 0, s[0].length, norm(w),
+                        c[0], c[1], 0, c[0].length, norm(cand)));
+            }
+            SequencesClustering.Windows fast = new SequencesClustering.Windows(windows);
+            double floor = 0.45 + 0.3 * rnd.nextDouble();
+            boolean got = matches(fast, c, cand, floor);
+            differ += (got == (best > floor)) ? 0 : 1;
+            hits += got ? 1 : 0;
+            // the score itself is not above the floor, the next smaller number is
+            atFloor += (!matches(fast, c, cand, best) && matches(fast, c, cand, Math.nextDown(best))) ? 0 : 1;
+        }
+        TestRunner.eq("early rejection decides as the full cosine", 0, differ);
+        TestRunner.eq("also when the floor is the score itself", 0, atFloor);
+        TestRunner.ok("the fixture has hits and misses", hits > 50 && hits < 500);
+    }
+
+    private static boolean matches(SequencesClustering.Windows windows, int[][] c, int[] cand, double floor) {
+        return SequencesClustering.anyWindowMatches(windows, c[0], c[1], 0, c[0].length, norm(cand), floor);
+    }
+
+    private static void fill(Random rnd, int[] v, int scale) {
+        for (int i = 0; i < v.length; i++) {
+            v[i] = (rnd.nextInt(3) == 0) ? 0 : rnd.nextInt(scale);
+        }
+    }
+
+    private static double norm(int[] v) {
+        long acc = 0;
+        for (int x : v) {
+            acc += (long) x * x;
+        }
+        return Math.sqrt((double) acc);
+    }
+
+    private static int[][] sparse(int[] v) {
+        int[] idx = new int[v.length], val = new int[v.length];
+        int n = 0;
+        for (int i = 0; i < v.length; i++) {
+            if (v[i] > 0) {
+                idx[n] = i;
+                val[n++] = v[i];
+            }
+        }
+        return new int[][]{Arrays.copyOf(idx, n), Arrays.copyOf(val, n)};
+    }
+
+    /** -contain through the k-mer index against the pairwise comparison of the k-mer sets. */
+    private static void containment(Random rnd) {
+        String[] unit = new String[14];
+        for (int i = 0; i < unit.length; i++) {
+            unit[i] = dna(rnd, 150 + rnd.nextInt(900));
+        }
+        List<String> refs = new ArrayList<>();
+        for (int i = 0; i < unit.length; i += 2) {
+            refs.add(mutate(rnd, unit[i], 3));
+            refs.add(Dna.ComplementDNA(unit[i]));
+            refs.add(unit[i] + dna(rnd, 40));
+            refs.add(unit[i]);                             // ties: the shorter, then the earlier entry
+            refs.add(dna(rnd, 60));                        // too short to be used
+        }
+        StringBuilder sb = new StringBuilder();
+        List<Long> blocks = new ArrayList<>();
+        for (int i = 0; i < 700; i++) {
+            String u = unit[rnd.nextInt(unit.length)];
+            int from = rnd.nextInt(u.length() / 2), len = 60 + rnd.nextInt(u.length() / 2 - 40);
+            String copy = (i % 10 == 0) ? dna(rnd, 100) : mutate(rnd, u.substring(from, Math.min(u.length(), from + len)), rnd.nextInt(25));
+            if (i % 3 == 0) {
+                copy = Dna.ComplementDNA(copy);
+            }
+            if (i % 50 == 0) {
+                copy = copy + unit[(i / 50) % unit.length] + "nn" + Dna.ComplementDNA(copy);   // both strands of a k-mer
+            }
+            blocks.add((long) sb.length());
+            blocks.add((long) copy.length());
+            sb.append(copy).append(dna(rnd, 20));
+        }
+        long[] offsets = blocks.stream().mapToLong(Long::longValue).toArray();
+        SeqStore store = new SeqStore(new String[]{sb.toString()});
+        String[] lib = refs.toArray(new String[0]);
+
+        SequencesClustering index = contain(store, lib, offsets, KmerIndex.MAX_WORDS);
+        SequencesClustering pairs = contain(store, lib, offsets, -1);
+        TestRunner.eq("containment by index: same number of clusters", pairs.getClusterCount(), index.getClusterCount());
+        TestRunner.eq("same blocks, strands and ids", Arrays.toString(pairs.getClusterIds()), Arrays.toString(index.getClusterIds()));
+        TestRunner.eq("same library names", Arrays.toString(pairs.getReferenceIds()), Arrays.toString(index.getReferenceIds()));
+        long negative = Arrays.stream(index.getClusterIds()).filter(c -> c < 0).count();
+        long named = Arrays.stream(index.getReferenceIds()).filter(r -> r > 0).count();
+        TestRunner.ok("the fixture has families, both strands and library names",
+                index.getClusterCount() > 8 && negative > 50 && named > 3);
+    }
+
+    private static SequencesClustering contain(SeqStore store, String[] lib, long[] offsets, long limit) {
+        long before = SequencesClustering.containmentIndexLimit;
+        SequencesClustering.containmentIndexLimit = limit;
+        try {
+            return new SequencesClustering(store, lib, offsets.clone(), true, SequencesClustering.MODE_CONTAIN);
+        } finally {
+            SequencesClustering.containmentIndexLimit = before;
+        }
+    }
+
+    private static String mutate(Random rnd, String s, int percent) {
+        char[] c = s.toCharArray();
+        for (int i = 0; i < c.length; i++) {
+            if (rnd.nextInt(100) < percent) {
+                c[i] = "acgt".charAt(rnd.nextInt(4));
+            }
+        }
+        return new String(c);
+    }
+
+    static String dna(Random rnd, int n) {
+        StringBuilder sb = new StringBuilder(n);
+        for (int i = 0; i < n; i++) {
+            sb.append("acgt".charAt(rnd.nextInt(4)));
+        }
+        return sb.toString();
+    }
+}

@@ -26,6 +26,212 @@ final class PangenomeAnalysisTest {
         groupingByFile();
         duplicateNames();
         tiers();
+        fastAgainstPlain();
+        populationEstimates();
+        bootstrapSupport();
+    }
+
+    private static void bootstrapSupport() {
+        // Three genomes; a family of a and b votes for ab, one of b and c for bc. Of 10 families
+        // drawn from 6 + 4, ab wins when more than 5 are of the first kind, and half of the ties:
+        // P(X > 5) + P(X = 5) / 2 for X ~ Bin(10, 0.6) = 0.6331 + 0.1003 = 73 %.
+        PangenomeAnalysis pa = fromPatterns("110", 6, "011", 4);
+        int s = groupSupport(pa, "a", "b");
+        TestRunner.ok("support equals the exact probability, 73 % (got " + s + ")", Math.abs(s - 73) <= 5);
+        TestRunner.ok("support is the node label in the Newick tree",
+                pa.newick().startsWith("((a:") && pa.newick().contains(")" + s + ":"));
+        TestRunner.eq("support is reproducible", pa.newick(), fromPatterns("110", 6, "011", 4).newick());
+        TestRunner.eq("the root has no support value", -1, pa.tree().support);
+
+        // two clear groups, enough families to leave the bit planes and words non-trivial
+        pa = fromPatterns("1100", 90, "0011", 80, "1111", 30);
+        TestRunner.eq("a clear group has full support", 100, groupSupport(pa, "a", "b"));
+        TestRunner.eq("so has the other one", 100, groupSupport(pa, "c", "d"));
+
+        // a, b and c are identical: together they are certain, no pair of them is
+        pa = fromPatterns("11100", 40, "00011", 40, "11111", 5);
+        TestRunner.eq("identical genomes form a certain group", 100, groupSupport(pa, "a", "b", "c"));
+        TestRunner.eq("but a pair among them is an arbitrary choice", 0, groupSupport(pa, "a", "b"));
+
+        // every pair equally close: the tree must pick one, the support must not favour it
+        pa = fromPatterns("110", 20, "011", 20, "101", 20);
+        s = groupSupport(pa, "a", "b");
+        TestRunner.ok("a tie gets a third of the votes (got " + s + ")", Math.abs(s - 33) <= 6);
+
+        TestRunner.eq("no support for two genomes", 0, fromPatterns("11", 3, "10", 2).replicates());
+        TestRunner.eq("no support without families", 0, fromPatterns("111", 0).replicates());
+    }
+
+    /** One record per genome a, b, c ...; pairs of (presence pattern, number of such families). */
+    private static PangenomeAnalysis fromPatterns(Object... spec) {
+        int n = ((String) spec[0]).length();
+        long[] ends = new long[n];
+        String[] names = new String[n];
+        for (int g = 0; g < n; g++) {
+            ends[g] = 1000L * (g + 1);
+            names[g] = String.valueOf((char) ('a' + g));
+        }
+        ArrayList<long[]> bb = new ArrayList<>();
+        bb.add(blocks());
+        bb.add(blocks());
+        for (int i = 0; i < spec.length; i += 2) {
+            String pattern = (String) spec[i];
+            for (int f = 0; f < (Integer) spec[i + 1]; f++) {
+                long[] z = new long[2 * (int) pattern.chars().filter(c -> c == '1').count()];
+                int k = 0;
+                for (int g = 0; g < n; g++) {
+                    if (pattern.charAt(g) == '1') {
+                        z[k++] = 1000L * g + 10;
+                        z[k++] = 100;
+                    }
+                }
+                bb.add(z);
+            }
+        }
+        return new PangenomeAnalysis(bb, ends, names, null, null);
+    }
+
+    /** Support of the node holding exactly the named genomes, or -2 when the tree has none. */
+    private static int groupSupport(PangenomeAnalysis pa, String... genomes) {
+        return groupSupport(pa.tree(), pa.genomeNames(), new java.util.TreeSet<>(List.of(genomes)));
+    }
+
+    private static int groupSupport(PangenomeAnalysis.Node t, String[] names, java.util.Set<String> wanted) {
+        if (t.leaf >= 0) {
+            return -2;
+        }
+        if (leaves(t, names).equals(wanted)) {
+            return t.support;
+        }
+        return Math.max(groupSupport(t.left, names, wanted), groupSupport(t.right, names, wanted));
+    }
+
+    private static java.util.Set<String> leaves(PangenomeAnalysis.Node t, String[] names) {
+        java.util.Set<String> s = new java.util.TreeSet<>();
+        if (t.leaf >= 0) {
+            s.add(names[t.leaf]);
+        } else {
+            s.addAll(leaves(t.left, names));
+            s.addAll(leaves(t.right, names));
+        }
+        return s;
+    }
+
+    private static void populationEstimates() {
+        // fixture: families {a,b,c}, {a}, {a,b}, {b,c}; genomes a = 3, b = 3, c = 2 families
+        PangenomeAnalysis pa = new PangenomeAnalysis(fixture(), SEQSLEN, NAMES, null, null);
+        // pairs: ab shares 2 of 3+3, ac shares 1 of 3+2, bc shares 2 of 3+2
+        TestRunner.ok("genomic fluidity", near(pa.fluidity(), (2.0 / 6 + 3.0 / 5 + 1.0 / 5) / 3));
+        // S = 4, Q1 = 1, Q2 = 2, N = 3
+        TestRunner.ok("Chao2 lower bound", near(pa.chao2(), 4 + 2.0 / 3 * 1 / 4));
+        PangenomeAnalysis two = new PangenomeAnalysis(fixture(), SEQSLEN, NAMES, null, null,
+                new int[]{0, 0, 1}, new String[]{"one.fa", "two.fa"});
+        TestRunner.ok("no Chao2 from two genomes", Double.isNaN(two.chao2()));
+    }
+
+    /** The fast distance, tree and number-formatting code against the plain definitions. */
+    private static void fastAgainstPlain() {
+        java.util.Random rnd = new java.util.Random(11);
+
+        // more families than one block of commonCopies
+        final int n = 7;
+        long[] ends = new long[n];
+        String[] names = new String[n];
+        for (int g = 0; g < n; g++) {
+            ends[g] = 1000L * (g + 1);
+            names[g] = "g" + g;
+        }
+        ArrayList<long[]> bb = new ArrayList<>();
+        for (int f = 0; f < 5000; f++) {
+            long[] z = new long[2 * (1 + rnd.nextInt(9))];
+            for (int j = 0; j < z.length; j += 2) {
+                z[j] = rnd.nextInt(1000 * n);
+                z[j + 1] = 1;
+            }
+            bb.add(z);
+        }
+        PangenomeAnalysis pa = new PangenomeAnalysis(bb, ends, names, null, null);
+        boolean same = true;
+        double[][] bc = pa.brayCurtis();
+        for (int a = 0; a < n; a++) {
+            for (int b = 0; b < n; b++) {
+                long diff = 0, sum = 0;
+                for (PangenomeAnalysis.Family f : pa.families()) {
+                    diff += Math.abs(f.count[a] - f.count[b]);
+                    sum += f.count[a] + f.count[b];
+                }
+                same &= bc[a][b] == (double) diff / sum;
+            }
+        }
+        TestRunner.ok("Bray-Curtis equals its definition over several blocks", same);
+
+        // trees, with many ties
+        int differ = 0;
+        for (int t = 0; t < 300; t++) {
+            int m = 1 + rnd.nextInt(14);
+            int levels = (t % 2 == 0) ? 4 : 1000;
+            double[][] d = new double[m][m];
+            String[] leaf = new String[m];
+            for (int i = 0; i < m; i++) {
+                leaf[i] = "t" + i;
+                for (int j = 0; j < i; j++) {
+                    d[i][j] = d[j][i] = (double) rnd.nextInt(levels) / levels;
+                }
+            }
+            if (!PangenomeAnalysis.newick(slowUpgma(d), leaf).equals(
+                    PangenomeAnalysis.newick(PangenomeAnalysis.upgma(d), leaf))) {
+                differ++;
+            }
+        }
+        TestRunner.eq("UPGMA merges as a full search does, ties included", 0, differ);
+
+        // numbers, with rounding ties and near-ties
+        StringBuilder bad = new StringBuilder();
+        double[] special = {0, -0.0, 0.5, 0.125, 0.375, 1.005, 2.675, 0.00005, 0.99995, 0.999999999, 1e-12,
+            12345678.125, 1e12, -1.25, Double.NaN, Double.POSITIVE_INFINITY};
+        for (int t = 0; t < 40000 + special.length; t++) {
+            double v = (t < special.length) ? special[t]
+                    : (t % 4 == 0) ? rnd.nextInt(2_000_000) / 200000.0
+                    : (t % 4 == 1) ? rnd.nextInt(3000) / (1.0 + rnd.nextInt(3000))
+                    : (t % 4 == 2) ? rnd.nextDouble() : rnd.nextDouble() * 1e6;
+            for (int digits = 2; digits <= 6; digits += 2) {
+                String want = String.format(java.util.Locale.ROOT, "%." + digits + "f", v);
+                if (!want.equals(PangenomeAnalysis.fixed(v, digits)) && bad.length() < 200) {
+                    bad.append(v).append('/').append(digits).append(' ');
+                }
+            }
+        }
+        TestRunner.eq("fixed() writes what String.format does", "", bad.toString());
+    }
+
+    private static PangenomeAnalysis.Node slowUpgma(double[][] dist) {
+        int n = dist.length;
+        PangenomeAnalysis.Node[] node = new PangenomeAnalysis.Node[n];
+        double[][] d = new double[n][];
+        for (int i = 0; i < n; i++) {
+            node[i] = new PangenomeAnalysis.Node(i);
+            d[i] = dist[i].clone();
+        }
+        for (int step = 1; step < n; step++) {
+            int bi = -1, bj = -1;
+            for (int i = 0; i < n; i++) {
+                for (int j = i + 1; j < n; j++) {
+                    if (node[i] != null && node[j] != null && (bi < 0 || d[i][j] < d[bi][bj])) {
+                        bi = i;
+                        bj = j;
+                    }
+                }
+            }
+            int si = node[bi].size, sj = node[bj].size;
+            node[bi] = new PangenomeAnalysis.Node(node[bi], node[bj], d[bi][bj] / 2.0);
+            node[bj] = null;
+            for (int k = 0; k < n; k++) {
+                if (node[k] != null && k != bi) {
+                    d[bi][k] = d[k][bi] = (si * d[bi][k] + sj * d[bj][k]) / (si + sj);
+                }
+            }
+        }
+        return node[0];
     }
 
     // ── Fixture ─────────────────────────────────────────────────────────────
