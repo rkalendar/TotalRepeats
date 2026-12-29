@@ -1,6 +1,6 @@
 # TotalRepeats — general information and workflow
 
-*Reference summary derived from the application source code (release 4.4.1), for the manuscript, users and reviewers. The companion figure is `TotalRepeats_workflow.svg`.*
+*Reference summary derived from the application source code (release 4.5.0), for the manuscript, users and reviewers. The companion figure is `TotalRepeats_workflow.svg`.*
 
 ## Overview
 
@@ -21,7 +21,7 @@ The core run performs four sequential tasks on each input sequence, followed by 
 1. **Sequence parsing and normalization.** FASTA records are read and nucleotides normalized (IUPAC codes kept, U→T, I→C); case is preserved where soft-masking must be respected (`-readmask`, `-extunique`, `-combinemask`). Each record of a multi-record file is analysed on its own.
 2. **STR / low-complexity detection.** A sliding 17-bp window scores local di- and tri-nucleotide diversity; runs that fall below the diversity threshold are masked, short gaps between them are bridged, and surviving blocks (≥ 50 bp) form the STR track. STR positions are excluded from the repeat coverage of the next step.
 3. **De novo repeat masking.** All gap-free k-mers (default *k* = 19) are counted together with their reverse complements in an open-addressing table of 2-bit codes (`LongCountSet`), which stores the only count that matters — "seen at least twice" — in one spare bit of the key. Unique k-mers are dropped, per-base coverage by repeated k-mers is accumulated, and sufficiently covered runs are merged (gaps up to `-gap`, default 2*k*) and length-filtered (`-sln`, default 80 bp) into repeat blocks, which start and end at the outermost repeated bases. The result is a soft-masked sequence plus block coordinates.
-4. **Clustering into families.** Each repeat block becomes a raw count vector over the 238 canonical 4-mers. Blocks are compared by the cosine of those vectors, in both orientations, against a chance floor calibrated per run and per length class from windows of the input itself; a long seed is matched window by window at the candidate's own scale, so a short element that is a copy of part of a longer block is still recognised. Linked blocks form CRP families; blocks that link to nothing become UCRP. `-contain` switches to asymmetric exact-k-mer containment (k chosen from the median block length, odd, 11–23), computed through one sorted index of the k-mers of all blocks (`KmerIndex`). Clustering is multithreaded and deterministic.
+4. **Clustering into families.** Each repeat block becomes a raw count vector over the 238 canonical 4-mers. Blocks are compared by the cosine of those vectors, in both orientations, against a chance floor calibrated per run and per length class from windows of the input itself; a long seed is matched window by window at the candidate's own scale, so a short element that is a copy of part of a longer block is still recognised. Linked blocks form CRP families; blocks that link to nothing become UCRP. `-contain` switches to asymmetric exact-k-mer containment (k chosen from the median block length, odd, 11–23), computed through one sorted index of the k-mers of all blocks (`KmerIndex`); a diverged copy, which keeps few exact k-mers, is accepted when those it still shares stand in the order of the seed over at least half of its length (`SharedRuns`). Clustering is multithreaded and deterministic.
 5. **Reference annotation (optional).** With a library (`-lib=` / `-ref=`), each family is matched to the library sequences and labelled with the best match, as `<n>:<name>` in the annotation table, where *n* is the 1-based index of the matching library entry.
 6. **Pangenome analysis (comparative modes).** Family copies are mapped back to their genome (by default one input file = one genome; `-pangroup=record` makes every FASTA record a genome). The report classifies families as core / accessory / unique and as core / soft-core / shell / cloud, gives the family frequency spectrum, exact rarefaction curves with a Heaps' law openness estimate, genomic fluidity and the Chao2 estimate of the number of families, Jaccard and Bray–Curtis genome distances with a UPGMA tree and its bootstrap support, presence patterns, copy-number variation and per-genome summaries.
 7. **Family alignment (optional).** With `-msa`, each copy is aligned locally to its family seed (Smith–Waterman; anchored on exact 15-mer matches for very long pairs), non-significant alignments are discarded, and the pairwise alignments are stacked on the seed into one aligned FASTA and a majority consensus per family. Clustering is not affected.
@@ -47,7 +47,7 @@ The core run performs four sequential tasks on each input sequence, followed by 
 | `-seqshow` | off | Write the repeat (and flank) sequence into the annotation table. |
 | `-msa` / `-msa=N` | off / 500 copies | Align the copies of every family to its seed and write the alignments and consensus sequences (N longest copies; 0 = all). |
 | `-nossr` | off | Disable STR / low-complexity detection (on by default). |
-| `-contain` | off | Cluster by exact-k-mer containment instead of the default 4-mer composition profile. |
+| `-contain` | off | Cluster by exact-k-mer containment instead of the default 4-mer composition profile; diverged copies are recognised by the order of their shared k-mers. |
 | `-normal` | off | Force single-threaded clustering (multithreaded by default). |
 | `-image=` / `-imgx=` | auto / 10 | Figure dimensions / width scale (1–30). |
 
@@ -112,7 +112,7 @@ java -Xms16g -Xmx64g -jar TotalRepeats.jar /data/genomes/<species>/ -collate -ou
 - **Scalability.** K-mers are compact 2-bit codes in a custom open-addressing table; coordinates are 64-bit offsets over a segmented sequence store, so a comparative run may exceed the ~2.1 Gb single-string limit. Memory is controlled through the JVM heap (`-Xmx`).
 - **Determinism.** Multithreaded clustering writes only to private slots and makes the assignments in block order, so the output is byte-identical for any thread count; `-normal` selects a separate single-threaded path with the same result. Pangenome rarefaction is computed exactly, not by random permutation.
 - **Provenance.** Every run prints the release identifier and writes it into the header of every annotation table.
-- **Tests.** A self-contained suite (449 checks, no external dependency) covers the reader, the k-mer tables, the coordinate arithmetic, mask extraction, the pangenome statistics and the command line: `./run-tests.sh`.
+- **Tests.** A self-contained suite (465 checks, no external dependency) covers the reader, the k-mer tables, the coordinate arithmetic, mask extraction, the pangenome statistics and the command line: `./run-tests.sh`.
 
 ---
 *Source: github.com/rkalendar/TotalRepeats. This document was compiled from the application source to accompany the figure and the manuscript.*

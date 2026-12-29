@@ -1,4 +1,4 @@
-TotalRepeats 4.4.1
+TotalRepeats 4.5.0
 Self-calibrated, alignment-free discovery and pangenome comparison of repeat families.
 An integrated genome-wide platform for rapid de novo identification, classification,
 annotation, comparative (pangenome) analysis and visualization of repetitive elements.
@@ -53,7 +53,7 @@ COMMON OPTIONS                                            default
   -image=WxH     figure size in pixels                    automatic
   -imgx=N        figure width scale (1-30)                10
   -contain       cluster by k-mer containment instead of the default
-                 4-mer composition profile
+                 4-mer composition profile; also gathers diverged copies
   -normal        single-threaded clustering               multithreaded
 
 COMPARATIVE MODES (the input must be a folder)
