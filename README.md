@@ -18,7 +18,7 @@ TotalRepeats is *self-calibrated, alignment-free discovery and pangenome compari
 - **One tool for the whole task.** Short tandem repeat detection, *de novo* repeat discovery, soft-masking, clustering of copies into families, strand assignment, optional naming against a library, publication-ready figures, and — for several genomes — a complete pangenome analysis, all from a single run. There is no pipeline of third-party programs to install, configure or keep compatible.
 - **Nothing to install but Java.** A single JAR with no external dependencies, no database and no build step. The same file runs on Windows, Linux and macOS, on a laptop or an HPC node.
 - **No repeat library required.** Repeats are discovered from the sequence itself by k-mer frequency, so TotalRepeats finds the repeats that are actually in the genome — including those absent from every curated database — and works for any organism. A library (Repbase, Dfam/FamDB or your own FASTA) is optional and is used only to name the families found.
-- **Alignment-free identification and clustering, and therefore fast.** By default, neither step performs any alignment: detection counts k-mers in a single streaming pass over both strands, and families are built from the k-mers that the copies share and from their order. On a 4-core laptop a bacterial genome takes seconds and a repeat-rich 15 Mb eukaryotic chromosome about ten seconds end to end (see [Measured runtimes](#measured-runtimes)). Multiple sequence alignment is a special case, used only once the families have been found: the optional [`-msa`](#-msa--family-alignments-and-consensus-sequences) step collects the copies of each family, aligns them and derives a consensus for further analysis.
+- **Alignment-free identification and clustering, and therefore fast.** By default, neither step performs any alignment: detection finds the k-mers that occur at least twice on the two strands, and families are built from the k-mers that the copies share and from their order. On a 4-core laptop a bacterial genome takes seconds and a repeat-rich 15 Mb eukaryotic chromosome about six seconds end to end (see [Measured runtimes](#measured-runtimes)). Multiple sequence alignment is a special case, used only once the families have been found: the optional [`-msa`](#-msa--family-alignments-and-consensus-sequences) step collects the copies of each family, aligns them and derives a consensus for further analysis.
 - **Self-calibrated thresholds.** A copy joins a family when what it shares with the family seed clears a chance level that is *computed for the two blocks* from their lengths, instead of a fixed sequence-identity cutoff. Checked against local alignment on seven real genomes, the alignment covers at least half of the member in 94–99 % of the seed–member pairs the default measure groups (see [Clustering measures](#clustering-measures)).
 - **Deterministic and reproducible.** Clustering runs on all CPU cores by default, and its output is byte-identical whatever the thread count. Pangenome rarefaction curves are computed exactly, not by random permutation. Every output file carries the release identifier that produced it.
 - **Pangenome scale.** The comparative modes address all input files with 64-bit coordinates over a virtual concatenation, so the combined input is limited by RAM, not by Java's 2.1 Gb single-sequence cap. The pangenome report gives core / soft-core / shell / cloud families, rarefaction with a Heaps' law openness estimate, Jaccard and Bray–Curtis genome distances with a UPGMA tree, presence patterns and copy-number variation.
@@ -91,7 +91,7 @@ In addition, the `-homology` mode inverts the search to report **unique (single-
 | 🔎 **Unique sequence** | `-homology` masks all homologous sequence within and between genomes and keeps what is single-copy; `-extunique` extracts those regions |
 | 📊 **Vector and raster visualization** | PNG and SVG repeat landscapes, annotated maps, and comparative views, with adjustable dimensions (`image=`, `imgx=`) |
 | ⚡ **Deterministic multithreading** | Clustering and annotation run on all cores by default (`-normal` forces one thread) and give **identical, reproducible** output on every run, whatever the thread count |
-| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (482 checks) needs only a JDK |
+| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (490 checks) needs only a JDK |
 | 🏷️ **Provenance** | The release identifier is printed by `-version`, at the start of every run and in the header of every annotation table |
 
 ---
@@ -205,7 +205,7 @@ The script compiles `src/` together with `tests/` and runs `TestRunner`, which p
 each check and exits non-zero if any fails, so it can gate a build or a CI job:
 
 ```
-PASSED  482 checks in 10 s
+PASSED  490 checks in 10 s
 ```
 
 | Suite | Checks | Covers |
@@ -215,6 +215,7 @@ PASSED  482 checks in 10 s
 | `SeqStoreTest` | 28 | segment boundaries, global-to-local coordinates, substrings spanning segments |
 | `LongIntHashMapTest` | 36 | insertion, tombstones, growth, `retainAtLeast`, `mergeInto` |
 | `LongCountSetTest` | 33 | saturating counts, the bit-49 packing and its k ≤ 21 bound, pruning |
+| `RepeatedKmersTest` | 8 | the k-mer counter of the masker against a plain count of both strands, in one pass and in several; the STR scan across the borders of its stretches |
 | `MaskResultTest` | 14 | block extraction, length filtering, STR exclusion, letter-range boundaries |
 | `MaskingSequenceTest` | 7 | exact block ends, also at the end of a sequence, the effect of `gap=`, and agreement with a plain count of both strands for k = 9–21 |
 | `MaskingPairwiseAlignmentSequenceTest` | 19 | the `-amask` masker: exact block ends, inverted and diverged copies in full, extension to both sides, `gap=`, STR exclusion, gap counts, comparison between sequences |
@@ -289,6 +290,8 @@ When working with large genomes, allocate additional heap memory using JVM flags
 
 > **Tip:** Set `-Xms` to roughly half of `-Xmx`, as in the table above, so the heap is pre-sized close to the working set and costly resizing during the run is avoided.
 
+> **Less is enough.** The table is generous. Since release 4.7.0 a complete run on human chromosome 3 (198 Mb) holds at most 1.4 GB and was measured with `-Xmx3500m`. A small heap makes the detection slower, not different.
+
 > **Comparative runs (`-collate`, `-joint`, `-combinemask`):** size the heap to the *combined* length of all input files, not the largest single file. The combined length is not subject to the ~2.1 GB single-sequence cap, because the inputs are concatenated virtually and addressed with 64-bit coordinates; available heap is then the main constraint, while each individual sequence remains capped.
 
 ### Common Options
@@ -309,7 +312,7 @@ When working with large genomes, allocate additional heap memory using JVM flags
 | `-vector` | The default measure: the k-mers that blocks share and their order. Groups size-disparate homologous blocks (a short element within a longer one), diverged copies and reverse-complement copies. Builds a k-mer index costing ~8 bytes per distinct k-mer per block; above 2.1 billion k-mers the 4-mer composition is compared instead. See [Clustering measures](#clustering-measures) | Default measure |
 | `-contain` | The same measure and the same families, but by k-mers whatever their number, which is slow above 2.1 billion. No effect in `-homology`. See [Clustering measures](#clustering-measures) | Not selected |
 | `-help` | Show the usage guide and exit (aliases: `--help`, `-h`, `-?`, `/?`, `/h`, `/help`, and others — see [Basic Syntax](#basic-syntax)) | — |
-| `-version` | Print the release identifier (e.g. `TotalRepeats 4.6.1`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
+| `-version` | Print the release identifier (e.g. `TotalRepeats 4.7.0`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
 
 `-vector` and `-contain` are mutually exclusive; if both are supplied, `-contain` takes precedence. The leading dash is optional and names are case-insensitive: `-kmer=19`, `kmer=19` and `--KMER=19` are equivalent.
 
@@ -367,7 +370,7 @@ java -Xms16g -Xmx32g -jar TotalRepeats.jar genome.fasta sln=100
 
 ### Multithreaded Clustering
 
-Clustering is **multithreaded by default** — no flag is required. The heavy parts of the clustering step — building and searching the k-mer index and comparing the blocks — and the matching of families against a library are distributed across the available CPU cores, shortening wall-clock time on genomes with many repeat families (measured timings: see [Benchmark](#benchmark-sensitivity-and-speed-on-simulated-genomes)). This applies to both [clustering measures](#clustering-measures). Repeat detection itself is a single streaming pass over the sequence and needs no threads.
+Clustering is **multithreaded by default** — no flag is required. The heavy parts of the clustering step — building and searching the k-mer index and comparing the blocks — and the matching of families against a library are distributed across the available CPU cores, shortening wall-clock time on genomes with many repeat families (measured timings: see [Benchmark](#benchmark-sensitivity-and-speed-on-simulated-genomes)). This applies to both [clustering measures](#clustering-measures). Repeat detection uses the same threads: it deals the k-mers of the sequence into thousands of parts by their hash and counts every part on its own, so that each fits in the processor cache. When the k-mers would need more than a third of the heap, they are counted in several passes; the result is the same.
 
 The multithreaded clustering is **deterministic**: for a given input and parameter set, repeated runs produce identical cluster assignments and `ClusterID`s, and the result does not depend on the number of worker threads. Determinism follows from the design — the parallel stages write only to private slots and the assignments are made in block order — and was verified by comparing outputs across runs with differing worker-thread counts. The thread count affects runtime only.
 
@@ -382,7 +385,7 @@ java -Xms16g -Xmx32g -jar TotalRepeats.jar genome.fasta
 java -Xms16g -Xmx32g -jar TotalRepeats.jar genome.fasta -normal
 ```
 
-**Capping threads without `-normal`.** To keep multithreading but limit how many worker threads it uses — for example on a shared cluster node, or to leave cores free for other jobs — set the standard JVM property *before* `-jar`. This bounds Java's common Fork/Join pool, which the parallel clustering uses:
+**Capping threads without `-normal`.** To keep multithreading but limit how many worker threads it uses — for example on a shared cluster node, or to leave cores free for other jobs — set the standard JVM property *before* `-jar`. This bounds Java's common Fork/Join pool, which the repeat detection and the parallel clustering use:
 
 ```bash
 # Keep multithreading, but limit it to 8 worker threads
@@ -450,7 +453,7 @@ Up to release 4.5.0 composition did all the work under `-vector`. Containment pu
 
 Blocks are those that are not STRs. "Confirmed" is the share of seed–member pairs, all or a random 300, in which a local alignment covers at least half of the member.
 
-> **Which release was measured.** All figures between here and the Benchmark, the table above and the complete run times under [Measured runtimes](#measured-runtimes) are those of release 4.6.0. The rest of the [Benchmark](#benchmark-sensitivity-and-speed-on-simulated-genomes) was measured with release 4.4.0, except the scores of `-contain`, which are those of release 4.5.0.
+> **Which release was measured.** All figures between here and the Benchmark, and the table above are those of release 4.6.0; later releases give the same families. The times under [Measured runtimes](#measured-runtimes) are those of releases 4.6.0 and 4.7.0. The rest of the [Benchmark](#benchmark-sensitivity-and-speed-on-simulated-genomes) was measured with release 4.4.0, except the scores of `-contain`, which are those of release 4.5.0.
 
 **Validation against alignment.** Grouping more blocks is not by itself a measure of quality — a loose threshold inflates it with noise — so the families were checked against evidence independent of both measures. The first is whether a member shares an exact 25-mer with the seed of its family (the probability that a given 25-mer matches at a given position under a uniform base model is 4⁻²⁵). The second is Smith–Waterman local alignment (match +2, mismatch −3, a gap of *n* bases −(5 + 2*n*), both orientations): a pair is confirmed when it scores at least twice as high as the best of five shuffled copies of the seed. Both measures were given the same blocks, those that are not STRs, found with default parameters (`kmer=19`, `sln=80`):
 
@@ -479,7 +482,7 @@ Ported from [GeneDistance](https://github.com/rkalendar/GeneDistance). Because i
 - The share of common k-mers must in any case stand five standard deviations above its own chance level, which keeps chance matches out of the 10⁵–10⁶ candidate tests of a large run.
 - **Diverged copies.** Substitutions destroy most k-mers of a copy: at 14 % difference only one 11-mer of five is left, so the share alone would reject it. A block that stands above chance is therefore also accepted when at least half of its *bases* lie in runs of k-mers that the seed holds in the same order and at the same spacing, at most 100 bp apart. An insertion or deletion only starts another run. Chance k-mers do not line up in this way. Pairs with less than 2 % of the k-mers in common beyond chance are not looked at.
 - The k-mers of all blocks are kept in one sorted index, so a seed is compared only with the blocks that share a k-mer with it.
-- Costs roughly 8 bytes per distinct k-mer per block, so give the JVM enough heap (`-Xmx`) for large combined runs. *Arabidopsis* chromosome 4 and *Nomada* chromosome 10 complete with `-Xmx360m`.
+- Costs roughly 8 bytes per distinct k-mer per block, so give the JVM enough heap (`-Xmx`) for large combined runs. *Arabidopsis* chromosome 4 and *Nomada* chromosome 10 complete with `-Xmx200m`.
 
 #### The two flags
 
@@ -559,18 +562,20 @@ The precision of `-contain` needs a word. Its lower values do not come from mixi
 
 #### Measured runtimes
 
-End-to-end wall-clock times of complete default runs — STR detection, k-mer masking, clustering, the annotation table and the PNG and SVG figures — on a 4-core laptop (Intel Core i7-7700HQ, 2.8 GHz, a 2017 CPU; JDK 26; `-Xmx1500m`, for the last column `-Xmx8g`; median of three runs, JVM start-up included). The last column isolates detection and masking with `-maskonly`. Blocks and families are counted from the annotation table (`STR` and `UCRP` rows included in the block count; families are `ClusterID` ≥ 3):
+End-to-end wall-clock times of complete default runs — STR detection, k-mer masking, clustering, the annotation table and the PNG and SVG figures — on a 4-core laptop (Intel Core i7-7700HQ, 2.8 GHz, a 2017 CPU; JDK 26; `-Xmx1500m`; median of three runs, both releases in turn, JVM start-up included). The last column isolates detection and masking with `-maskonly`. Blocks and families are counted from the annotation table (`STR` and `UCRP` rows included in the block count; families are `ClusterID` ≥ 3):
 
-| Input | Sequence | Repeat coverage | Blocks / families | Complete run | `-maskonly` |
-|---|---|---|---|---|---|
-| *Bodo saltans* virus NG1 (`MF782455`) | 1.39 Mb | 23.4 % | 1551 / 56 | 1.3 s | — |
-| *Shigella flexneri* STLE1 chromosome (`CP058826`) | 4.51 Mb | 4.2 % | 328 / 52 | 1.8 s | — |
-| *Pyricularia oryzae* 70-15 chromosome 3 (`NC_017849`, `ch3_MG8`) | 6.61 Mb | 12.4 % | 1978 / 64 | 2.3 s | 1.5 s |
-| *Nomada hirtipes* chromosome 10 (`OX637925`) | 15.36 Mb | 60.7 % | 6243 / 683 | 7.1 s | 2.6 s |
-| 16 plastid genomes, `-collate` (per-file masking, joint clustering, pangenome report) | 2.64 Mb in total | — | 1078 / 26 | 2.0 s | — |
-| 16 plastid genomes, `-joint` (one shared k-mer table over all files) | 2.64 Mb in total | — | 2327 / 104 | 3.1 s | — |
+| Input | Sequence | Repeat coverage | Blocks / families | Complete run, 4.6.0 | Complete run, 4.7.0 | `-maskonly`, 4.6.0 → 4.7.0 |
+|---|---|---|---|---|---|---|
+| *Bodo saltans* virus NG1 (`MF782455`) | 1.39 Mb | 23.4 % | 1551 / 56 | 1.4 s | 1.5 s | — |
+| *Shigella flexneri* STLE1 chromosome (`CP058826`) | 4.51 Mb | 4.2 % | 328 / 52 | 2.0 s | 1.7 s | — |
+| *Pyricularia oryzae* 70-15 chromosome 3 (`NC_017849`, `ch3_MG8`) | 6.61 Mb | 12.4 % | 1978 / 64 | 2.7 s | 2.2 s | 1.8 → 1.3 s |
+| *Nomada hirtipes* chromosome 10 (`OX637925`) | 15.36 Mb | 60.7 % | 6243 / 683 | 8.3 s | 5.6 s | 3.2 → 1.9 s |
+| 16 plastid genomes, `-collate` (per-file masking, joint clustering, pangenome report) | 2.64 Mb in total | — | 1078 / 26 | 2.5 s | 2.2 s | — |
+| 16 plastid genomes, `-joint` (one shared k-mer table over all files) | 2.64 Mb in total | — | 2327 / 104 | 4.0 s | 3.9 s | — |
 
-Detection and masking take under three seconds even for the 15 Mb chromosome; the rest of a run is mostly clustering, whose cost grows with the number of repeat blocks rather than with sequence length (the repeat-rich insect chromosome yields 6200 blocks), plus figure rendering. `-joint` reports many more blocks than `-collate` on the same plastid set because a sequence present once in each genome is a repeat across the set, which is exactly what that mode is for. All runs completed within a 1.5 GB heap. The table was measured with release 4.6.0. In 4.6.1 only the *Nomada* chromosome, which has long tandem arrays, is faster: in a direct comparison a complete run took 7.1 s instead of 8.7 s, on a day when 4.6.0 was slower than in the table.
+Detection and masking take about two seconds for the 15 Mb chromosome; the rest of a run is clustering, whose cost grows with the number of repeat blocks rather than with sequence length (the repeat-rich insect chromosome yields 6200 blocks), plus figure rendering. `-joint` reports many more blocks than `-collate` on the same plastid set because a sequence present once in each genome is a repeat across the set, which is exactly what that mode is for. All runs completed within a 1.5 GB heap.
+
+The gain grows with the sequence. Human chromosome 3 (198 Mb, 211,100 blocks) takes 43 s instead of 78 s with release 4.6.1 (`-Xmx3500m`, one run each) and holds at most 1.4 GB instead of 2.9 GB.
 
 #### Choosing a measure
 
@@ -1009,6 +1014,13 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 ## Release notes
 
+**4.7.0** — Repeats are found on all processor cores and in about half the memory. The results are those of 4.6.1, with one exception given below.
+
+- *Repeat detection.* The k-mers are dealt into thousands of parts that each fit in the processor cache, and the parts are counted in parallel. The STR scan uses all cores too. Masking a chromosome of 180–200 Mb takes about half the time: 28 s instead of 48 s for human chromosome 3, 16 s instead of 34 s for a maize chromosome.
+- *Memory.* Human chromosome 3 holds at most 1.4 GB instead of 2.9 GB. When the heap is small, the k-mers are counted in several passes with the same result: the chromosome is masked with `-Xmx1100m`.
+- *Very large inputs.* With more than 805 million distinct k-mers the old table was full and dropped k-mers seen once, so repeats could be missed. Now all are counted, and such inputs may give more repeats. This case has not been compared with 4.6.1.
+- Genomes of about 1 Mb take 0.1 s longer.
+
 **4.6.1** — Faster clustering; families, masks and all other results are those of 4.6.0.
 
 - *Tandem arrays.* The comparison of two long arrays stops as soon as it is decided, and the longest arrays are taken first, each by the next free thread. On *Nomada hirtipes* chromosome 10 clustering takes 1.6 s instead of 2.8 s and a complete run 7.1 s instead of 8.7 s (medians of five, both releases measured in turn). Genomes without long arrays take as long as before.
@@ -1092,13 +1104,13 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 If you use TotalRepeats in your research, please cite the software release you used. The release identifier is printed by `-version` and written into the header of every annotation table, so the version behind any result can always be recovered from the output itself. Machine-readable metadata are in [`CITATION.cff`](CITATION.cff) and [`.zenodo.json`](.zenodo.json).
 
-> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.6.1) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
+> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.7.0) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
 
 ```bibtex
 @software{Kalendar_TotalRepeats_2026,
   author  = {Kalendar, Ruslan},
   title   = {{TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families}},
-  version = {4.6.1},
+  version = {4.7.0},
   year    = {2026},
   url     = {https://github.com/rkalendar/TotalRepeats},
   doi     = {10.5281/zenodo.23729460},
