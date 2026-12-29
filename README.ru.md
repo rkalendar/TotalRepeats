@@ -309,7 +309,7 @@ java [JVM flags] -jar TotalRepeats.jar <input_file_or_directory> [options]
 | `-vector` | Мера по умолчанию: общие k-меры блоков и их порядок. Группирует гомологичные блоки сильно различающейся длины (короткий элемент внутри более длинного), разошедшиеся и обратно-комплементарные копии. Строит индекс k-меров ценой ~8 байт на каждый уникальный k-мер каждого блока; если k-меров больше 2,1 млрд, вместо них сравнивается состав 4-меров. См. [Меры кластеризации](#меры-кластеризации) | Мера по умолчанию |
 | `-contain` | Та же мера и те же семейства, но по k-мерам при любом их числе; если их больше 2,1 млрд, это медленно. Не действует в `-homology`. См. [Меры кластеризации](#меры-кластеризации) | Не выбрана |
 | `-help` | Показать справку и выйти (псевдонимы: `--help`, `-h`, `-?`, `/?`, `/h`, `/help` и другие — см. [Базовый синтаксис](#базовый-синтаксис)) | — |
-| `-version` | Напечатать идентификатор выпуска (например, `TotalRepeats 4.6.0`) и выйти (псевдонимы: `--version`, `-v`). Тот же идентификатор печатается в начале каждого запуска и записывается в заголовок каждой таблицы аннотации | — |
+| `-version` | Напечатать идентификатор выпуска (например, `TotalRepeats 4.6.1`) и выйти (псевдонимы: `--version`, `-v`). Тот же идентификатор печатается в начале каждого запуска и записывается в заголовок каждой таблицы аннотации | — |
 
 `-vector` и `-contain` взаимоисключающи; если указаны обе, приоритет у `-contain`. Ведущий дефис необязателен, а имена нечувствительны к регистру: `-kmer=19`, `kmer=19` и `--KMER=19` эквивалентны.
 
@@ -1087,13 +1087,13 @@ TotalRepeats протестирован на геномах размером б�
 
 Если вы используете TotalRepeats в своих исследованиях, пожалуйста, цитируйте использованный выпуск программы. Идентификатор выпуска печатается командой `-version` и записывается в заголовок каждой таблицы аннотации, так что версию, стоящую за любым результатом, всегда можно восстановить из самого результата. Машиночитаемые метаданные находятся в [`CITATION.cff`](CITATION.cff) и [`.zenodo.json`](.zenodo.json).
 
-> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.6.0) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
+> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.6.1) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
 
 ```bibtex
 @software{Kalendar_TotalRepeats_2026,
   author  = {Kalendar, Ruslan},
   title   = {{TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families}},
-  version = {4.6.0},
+  version = {4.6.1},
   year    = {2026},
   url     = {https://github.com/rkalendar/TotalRepeats},
   doi     = {10.5281/zenodo.23729460},
