@@ -238,7 +238,8 @@ final class PangenomeFigure {
 
     /** Panel 4: UPGMA tree over a families × genomes presence map. */
     private void heatmap(StringBuilder sb, int x, int y, int w, int h) {
-        text(sb, "panel", x, y - 8, "Presence/absence of families (rows) in genomes (columns), UPGMA on Jaccard distance", null);
+        text(sb, "panel", x, y - 8, "Families (rows) in genomes (columns), UPGMA tree on Jaccard distance"
+                + (pa.replicates() > 0 ? ", bootstrap %" : ""), null);
         int N = pa.genomeCount();
         int[] order = pa.leafOrder();
         String[] names = pa.genomeNames();
@@ -305,42 +306,48 @@ final class PangenomeFigure {
                 }
             }
 
-            // cells: per column, runs of identical (colour, opacity) bins are merged into one rect
-            for (int c = 0; c < N; c++) {
-                int g = order[c];
-                double cx = px0 + c * cw;
-                String prev = null;
-                int prevB = 0;
-                for (int b = 0; b <= bins; b++) {
-                    String key = null;
-                    if (b < bins) {
-                        int from = b * rowsPerBin, to = Math.min(F, (b + 1) * rowsPerBin);
-                        int present = 0, core = 0, acc = 0, uniq = 0;
-                        for (int r = from; r < to; r++) {
-                            PangenomeAnalysis.Family f = fams.get(idx[r]);
-                            if (f.count[g] > 0) {
-                                present++;
-                                switch (f.category) {
-                                    case "core" -> core++;
-                                    case "accessory" -> acc++;
-                                    default -> uniq++;
-                                }
-                            }
-                        }
-                        if (present > 0) {
-                            String col = (core >= acc && core >= uniq) ? CORE : (acc >= uniq) ? ACCESSORY : UNIQUE;
-                            double op = Math.round(100.0 * present / (to - from)) / 100.0;
-                            key = col + "|" + op;
+            // How each bin looks in each column, 0 = empty, else 1 + colour * 101 + percent
+            // present. One pass over the families, in row order.
+            final String[] colours = {CORE, ACCESSORY, UNIQUE};
+            int[][] cell = new int[bins][N];
+            for (int b = 0; b < bins; b++) {
+                int from = b * rowsPerBin, to = Math.min(F, (b + 1) * rowsPerBin);
+                int[][] seen = new int[3][N];         // families per category and column
+                for (int r = from; r < to; r++) {
+                    PangenomeAnalysis.Family f = fams.get(idx[r]);
+                    int[] s = seen[switch (f.category) {
+                        case "core" -> 0;
+                        case "accessory" -> 1;
+                        default -> 2;
+                    }];
+                    for (int c = 0; c < N; c++) {
+                        if (f.count[order[c]] > 0) {
+                            s[c]++;
                         }
                     }
-                    if (b == bins || (key == null ? prev != null : !key.equals(prev))) {
-                        if (prev != null) {
-                            int bar = prev.indexOf('|');
-                            rect(sb, cx, hy0 + prevB * rh, cw, (b - prevB) * rh, prev.substring(0, bar),
-                                    Double.parseDouble(prev.substring(bar + 1)));
-                        }
-                        prev = key;
-                        prevB = b;
+                }
+                for (int c = 0; c < N; c++) {
+                    int core = seen[0][c], acc = seen[1][c], uniq = seen[2][c];
+                    int present = core + acc + uniq;
+                    if (present > 0) {
+                        int colour = (core >= acc && core >= uniq) ? 0 : (acc >= uniq) ? 1 : 2;
+                        cell[b][c] = 1 + colour * 101 + (int) Math.round(100.0 * present / (to - from));
+                    }
+                }
+            }
+
+            // cells: per column, runs of identical (colour, opacity) bins are merged into one rect
+            for (int c = 0; c < N; c++) {
+                double cx = px0 + c * cw;
+                for (int b = 0, end; b < bins; b = end) {
+                    int look = cell[b][c];
+                    end = b + 1;
+                    while (end < bins && cell[end][c] == look) {
+                        end++;
+                    }
+                    if (look > 0) {
+                        rect(sb, cx, hy0 + b * rh, cw, (end - b) * rh, colours[(look - 1) / 101],
+                                (look - 1) % 101 / 100.0);
                     }
                 }
             }
@@ -386,7 +393,12 @@ final class PangenomeFigure {
         double ry = bottom - (bottom - top) * (t.right.height / maxH);
         sb.append("  <path class=\"tree\" d=\"M").append(c(lx)).append(' ').append(c(ly))
                 .append(" V").append(c(yy)).append(" H").append(c(rx)).append(" V").append(c(ry)).append("\"/>\n");
-        return (lx + rx) / 2.0;
+        // support inside the bracket, where there is room for it
+        double mid = (lx + rx) / 2.0;
+        if (t.support >= 0 && rx - lx >= 16 && Math.max(ly, ry) - yy >= 10) {
+            text(sb, "small", mid, yy + 9, Integer.toString(t.support), "middle");
+        }
+        return mid;
     }
 
     // ── Drawing helpers ─────────────────────────────────────────────────────
@@ -481,7 +493,7 @@ final class PangenomeFigure {
         if (v == Math.rint(v)) {
             return Long.toString((long) v);
         }
-        return String.format(Locale.ROOT, "%.2f", v);
+        return PangenomeAnalysis.f2(v);
     }
 
     private static String num(double v) {

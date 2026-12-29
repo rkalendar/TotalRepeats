@@ -3,6 +3,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
+import java.util.function.IntFunction;
 import java.util.stream.IntStream;
 
 /**
@@ -76,6 +77,10 @@ import java.util.stream.IntStream;
  * for multi-core scaling).</li>
  * <li><b>Fused forward+reverse scan.</b> One pass per seed instead of two: each candidate
  * is tested forward first (priority preserved), and only reverse if forward failed.</li>
+ * <li><b>Early rejection.</b> A dot is taken in parts, and a pair whose remaining slots
+ * cannot lift it to the floor any more is dropped; see {@link #anyWindowMatches}.</li>
+ * <li><b>Containment by index.</b> The k-mers of all blocks are in one {@link KmerIndex},
+ * so a seed meets only the blocks that share a k-mer with it.</li>
  * <li><b>Active set.</b> The greedy outer loop stays sequential and deterministic, but
  * candidates are drawn from a compacted list of still-unclustered indices, so each scan
  * touches only live candidates.</li>
@@ -149,6 +154,9 @@ public final class SequencesClustering {
      * gain.
      */
     private static final int NULL_WINDOWS = 384;
+
+    /** Bits that hold a window number below {@link #NULL_WINDOWS} beside a packed k-mer. */
+    static final int WINDOW_BITS = 9;
 
     /**
      * Cap on draws per usable null window. Short classes reject most draws (at 128 bp
@@ -385,7 +393,7 @@ public final class SequencesClustering {
      */
     private double[] profileNullFloor;
 
-    // Containment backend state (only built when useContainment): per block, the
+    // Containment backend state, only built when the k-mer index cannot be: per block, the
     // sorted distinct forward k-mers. Storing the forward set alone, rather than one
     // canonical min(fwd, rev) set, is what lets a match recover its orientation — the
     // opposite-strand set is derived per seed by reverseComplementSet, not kept here
@@ -787,8 +795,11 @@ public final class SequencesClustering {
      * length artefact documented on the old {@code normalizeVector} — the {@code +1} pseudocount
      * in count space, which shrank short blocks toward uniformity — rather than working
      * around it.
+     *
+     * <p>This merge defines the score and serves the tests; the clustering computes the same
+     * number faster with {@link #anyWindowMatches}, {@link #denseDot} and {@link #dotDenseSparse}.
      */
-    private static double cosineMerge(int[] idxA, int[] valA, int fromA, int toA, double normA,
+    static double cosineMerge(int[] idxA, int[] valA, int fromA, int toA, double normA,
             int[] idxB, int[] valB, int fromB, int toB, double normB) {
         if (normA <= 0 || normB <= 0) {
             return 0.0;
@@ -964,47 +975,44 @@ public final class SequencesClustering {
      */
     private double nullFloorForLength(int wlen, long total, long seed) {
         final Random rnd = new Random(seed);
-        final int[][] idx = new int[NULL_WINDOWS][];
-        final int[][] val = new int[NULL_WINDOWS][];
+        final int[][] dense = new int[NULL_WINDOWS][];
         final double[] nrm = new double[NULL_WINDOWS];
-        final long[][] key = new long[NULL_WINDOWS][];
+        final long[] offsets = new long[NULL_WINDOWS];
 
         final int maxDraws = NULL_WINDOWS * NULL_DRAW_LIMIT;
         int built = 0;
         for (int draw = 0; draw < maxDraws && built < NULL_WINDOWS; draw++) {
             long off = (long) (rnd.nextDouble() * (total - wlen));
-            String w = store.substring(off, off + wlen);
-
-            int[] dense = new int[NUM_KMERS];
-            accumulateKmers(w, 0, wlen, dense, null);
-            int[][] row = compactRow(dense);
-            if (row[0].length < MIN_COSINE_NNZ) {
+            int[] counts = new int[NUM_KMERS];
+            accumulateKmers(store.substring(off, off + wlen), 0, wlen, counts, null);
+            int distinct = 0;
+            for (int v : counts) {
+                distinct += (v > 0) ? 1 : 0;
+            }
+            if (distinct < MIN_COSINE_NNZ) {
                 continue;                     // would never be compared: not part of the null
             }
-            idx[built] = row[0];
-            val[built] = row[1];
-            long acc = 0;
-            for (int v : row[1]) {
-                acc += (long) v * v;
-            }
-            nrm[built] = Math.sqrt((double) acc);
-            key[built] = forwardSet(w, 0, wlen, NULL_SCREEN_K);
+            dense[built] = counts;
+            nrm[built] = denseNorm(counts);
+            offsets[built] = off;
             built++;
         }
         if (built < MIN_NULL_WINDOWS) {
             return 2.0;   // chance is not measurable here: nothing at this scale can be believed
         }
 
+        final long[][] sharing = markSharing(built, (long) built * wlen,
+                i -> taggedKmers(store.substring(offsets[i], offsets[i] + wlen), i));
         double best = 0.0;
         long pairs = 0;
         for (int i = 0; i < built; i++) {
             for (int j = i + 1; j < built; j++) {
-                if (intersectionCount(key[i], key[j]) > 0) {
+                if ((sharing[i][j >>> 6] >>> j & 1L) != 0) {
                     continue;                 // the two windows may be homologous: not part of the null
                 }
                 pairs++;
-                double s = cosineMerge(idx[i], val[i], 0, idx[i].length, nrm[i],
-                        idx[j], val[j], 0, idx[j].length, nrm[j]);
+                double scale = nrm[i] * nrm[j];
+                double s = denseDot(dense[i], dense[j], scale) / scale;     // as cosineMerge
                 if (s > best) {
                     best = s;
                 }
@@ -1020,7 +1028,91 @@ public final class SequencesClustering {
         return best;
     }
 
+    /**
+     * The {@link #NULL_SCREEN_K}-mers of calibration window {@code window}, repeats
+     * included, each as {@code kmer << WINDOW_BITS | window}. A non-acgt symbol restarts
+     * the k-mer, as in {@link #forwardSet}.
+     */
+    private static long[] taggedKmers(String w, int window) {
+        final long[] out = new long[Math.max(0, w.length() - NULL_SCREEN_K + 1)];
+        int n = 0;
+        final long mask = (1L << (2 * NULL_SCREEN_K)) - 1;
+        long fwd = 0;
+        int valid = 0;
+        for (int p = 0; p < w.length(); p++) {
+            final char ch = w.charAt(p);
+            final int b = (ch < 128) ? BASE_CODE[ch] : -1;
+            if (b < 0) {
+                valid = 0;
+                continue;
+            }
+            fwd = ((fwd << 2) | b) & mask;
+            if (++valid >= NULL_SCREEN_K) {
+                out[n++] = (fwd << WINDOW_BITS) | window;
+            }
+        }
+        return (n == out.length) ? out : Arrays.copyOf(out, n);
+    }
+
+    /**
+     * Which calibration windows share at least one k-mer: bit j of row i is set when i
+     * and j do. Sorting the tagged k-mers brings the windows that hold the same one
+     * together, so a single sort answers all pairs at once. Merging the k-mer sets pair
+     * by pair gives the same answer but cost most of the clustering time: 73 thousand
+     * merges per length class, each as long as two windows.
+     *
+     * @param total upper bound on the number of k-mers of all windows
+     */
+    static long[][] markSharing(int windows, long total, IntFunction<long[]> tagged) {
+        final int words = (windows + 63) >>> 6;
+        final long[][] sharing = new long[windows][words];
+        final int windowMask = (1 << WINDOW_BITS) - 1;
+        final KmerIndex.Partitions sorted
+                = KmerIndex.Partitions.sort(windows, 2 * NULL_SCREEN_K + WINDOW_BITS, total, tagged);
+        final long[] data = sorted.data;
+        sorted.forEachRange((begin, end) -> {
+            final long[] group = new long[words];
+            final long[][] found = new long[windows][];           // of this range; merged at its end
+            for (int from = begin, to; from < end; from = to) {
+                final long kmer = data[from] >>> WINDOW_BITS;
+                to = from + 1;
+                while (to < end && data[to] >>> WINDOW_BITS == kmer) {
+                    to++;
+                }
+                if (data[from] == data[to - 1]) {
+                    continue;                     // held by one window only
+                }
+                Arrays.fill(group, 0);
+                for (int t = from; t < to; t++) {
+                    final int w = (int) data[t] & windowMask;
+                    group[w >>> 6] |= 1L << w;
+                }
+                for (int t = from; t < to; t++) {
+                    if (t > from && data[t] == data[t - 1]) {
+                        continue;
+                    }
+                    final int w = (int) data[t] & windowMask;
+                    if (found[w] == null) {
+                        found[w] = new long[words];
+                    }
+                    for (int k = 0; k < words; k++) {
+                        found[w][k] |= group[k];
+                    }
+                }
+            }
+            synchronized (sharing) {
+                for (int w = 0; w < windows; w++) {
+                    for (int k = 0; found[w] != null && k < words; k++) {
+                        sharing[w][k] |= found[w][k];
+                    }
+                }
+            }
+        });
+        return sharing;
+    }
+
     // ── Profile chance floor: scale-matched seed windows ────────────────────────
+
     /**
      * The seed's own profile, recomputed over each window of {@code wlen} bases as a DENSE
      * palette-slot vector (one {@code int[NUM_KMERS]} per window, NUM_KMERS = 238). Windows step by half their
@@ -1227,14 +1319,10 @@ public final class SequencesClustering {
             // seed's own vector when the two are already the same size (then the whole-block
             // comparison IS scale-matched). Dense windows let each candidate be scored by a
             // branch-free dot (dotDenseSparse) instead of the sorted merge — identical score.
-            final int[][] windows = windowed
+            final Windows windows = new Windows(windowed
                     ? buildWindowDense(seedOff, seedLen, wlen)
-                    : new int[][]{denseFromSparse(fI, fV, fP[seedIdx], fP[seedIdx + 1])};
-            final int nWin = windows.length;
-            final double[] wNorm = new double[nWin];
-            for (int q = 0; q < nWin; q++) {
-                wNorm[q] = denseNorm(windows[q]);
-            }
+                    : new int[][]{denseFromSparse(fI, fV, fP[seedIdx], fP[seedIdx + 1])});
+            final int nWin = windows.dense.length;
             final double floor = profileFloor(c, nWin);
             if (floor > 1.0) {
                 continue;   // chance is unmeasurable at this scale: nothing here can be believed
@@ -1255,29 +1343,13 @@ public final class SequencesClustering {
             stream.forEach(t -> {
                 final int p = positions[t];
                 final int j = act[p];
-                int v = 0;
                 // Forward keeps priority over reverse, as before: every window is tried
-                // forward before any is tried reverse. dot/(wNorm*cNorm) reproduces
-                // cosineMerge exactly, including its "norm <= 0 -> 0" guard.
-                int fFrom = fP[j], fTo = fP[j + 1];
-                if ((fTo - fFrom) >= MIN_COSINE_NNZ && fN[j] > 0) {
-                    for (int q = 0; q < nWin && v == 0; q++) {
-                        if (wNorm[q] > 0
-                                && dotDenseSparse(windows[q], fI, fV, fFrom, fTo) / (wNorm[q] * fN[j]) > floor) {
-                            v = posId;
-                        }
-                    }
-                }
-                if (v == 0) {
-                    int rFrom = rP[j], rTo = rP[j + 1];
-                    if ((rTo - rFrom) >= MIN_COSINE_NNZ && rN[j] > 0) {
-                        for (int q = 0; q < nWin && v == 0; q++) {
-                            if (wNorm[q] > 0
-                                    && dotDenseSparse(windows[q], rI, rV, rFrom, rTo) / (wNorm[q] * rN[j]) > floor) {
-                                v = negId;
-                            }
-                        }
-                    }
+                // forward before any is tried reverse.
+                int v = 0;
+                if (anyWindowMatches(windows, fI, fV, fP[j], fP[j + 1], fN[j], floor)) {
+                    v = posId;
+                } else if (anyWindowMatches(windows, rI, rV, rP[j], rP[j + 1], rN[j], floor)) {
+                    v = negId;
                 }
                 out[p - from] = v;
             });
@@ -1293,6 +1365,154 @@ public final class SequencesClustering {
             }
         }
         return matched;
+    }
+
+    /**
+     * The windows of one seed at one length scale as dense vectors, with what
+     * {@link #anyWindowMatches} needs to know of each: its norm, and the norms of the
+     * parts from slot {@link #CUT_1} and from slot {@link #CUT_2} on.
+     */
+    static final class Windows {
+
+        final int[][] dense;
+        final double[] norm, tail1, tail2;
+
+        Windows(int[][] dense) {
+            final int n = dense.length;
+            this.dense = dense;
+            this.norm = new double[n];
+            this.tail1 = new double[n];
+            this.tail2 = new double[n];
+            for (int q = 0; q < n; q++) {
+                final long s2 = squares(dense[q], CUT_2, dense[q].length);
+                final long s1 = s2 + squares(dense[q], CUT_1, CUT_2);
+                norm[q] = Math.sqrt((double) (s1 + squares(dense[q], 0, CUT_1)));
+                tail1[q] = Math.sqrt((double) s1);
+                tail2[q] = Math.sqrt((double) s2);
+            }
+        }
+
+        private static long squares(int[] v, int from, int to) {
+            long acc = 0;
+            for (int i = from; i < to; i++) {
+                acc += (long) v[i] * v[i];
+            }
+            return acc;
+        }
+    }
+
+    /**
+     * True when the candidate row {@code idx/val[from..to)} of norm {@code norm} scores
+     * above {@code floor} against any window. dot/(norm*norm) reproduces
+     * {@link #cosineMerge} exactly, including its "norm &lt;= 0 -&gt; 0" guard.
+     *
+     * <p>This is where the scan spends its time, and nearly every pair fails by a wide
+     * margin. The dot is therefore taken in three parts. After each part the rest can add
+     * at most the product of the two remaining norms (Cauchy-Schwarz), and a pair that
+     * cannot reach the floor even so is dropped. The palette lists the frequent 4-mers
+     * first, so most pairs are decided by the first {@link #CUT_1} of its slots. The
+     * bound carries a small slack against rounding: it never decides a close case.
+     *
+     * <p>For more than a few windows the candidate is spread into a dense vector, as far
+     * as it is needed, and scored by plain loops over two arrays, which the JIT compiles
+     * to vector instructions. They sum in int: the counts are not negative, so no partial
+     * sum exceeds the dot, and the dot never exceeds the product of the norms — a pair
+     * for which that bound could leave int takes the long sum.
+     */
+    static boolean anyWindowMatches(Windows windows, int[] idx, int[] val, int from, int to,
+            double norm, double floor) {
+        if (to - from < MIN_COSINE_NNZ || !(norm > 0)) {
+            return false;
+        }
+        int cut1 = from;
+        while (cut1 < to && idx[cut1] < CUT_1) {
+            cut1++;
+        }
+        int cut2 = cut1;
+        while (cut2 < to && idx[cut2] < CUT_2) {
+            cut2++;
+        }
+        long acc = 0;
+        for (int k = cut2; k < to; k++) {
+            acc += (long) val[k] * val[k];
+        }
+        final double tail2 = Math.sqrt((double) acc);
+        for (int k = cut1; k < cut2; k++) {
+            acc += (long) val[k] * val[k];
+        }
+        final double tail1 = Math.sqrt((double) acc);
+
+        final int nWin = windows.dense.length;
+        final int[] spread = (nWin >= DENSE_SCAN_MIN_WINDOWS) ? SCAN_CANDIDATE.get() : null;
+        boolean restSpread = false;
+        if (spread != null) {
+            Arrays.fill(spread, 0, CUT_1, 0);
+            for (int k = from; k < cut1; k++) {
+                spread[idx[k]] = val[k];
+            }
+        }
+        for (int q = 0; q < nWin; q++) {
+            if (!(windows.norm[q] > 0)) {
+                continue;
+            }
+            final int[] w = windows.dense[q];
+            final double scale = windows.norm[q] * norm;
+            final double needed = floor * scale * (1 - 1e-9);
+            final boolean vector = spread != null && scale < DENSE_DOT_LIMIT;
+
+            long dot = vector ? dotDense(w, spread, 0, CUT_1) : dotDenseSparse(w, idx, val, from, cut1);
+            if (dot + windows.tail1[q] * tail1 < needed) {
+                continue;
+            }
+            if (vector && !restSpread) {
+                Arrays.fill(spread, CUT_1, NUM_KMERS, 0);
+                for (int k = cut1; k < to; k++) {
+                    spread[idx[k]] = val[k];
+                }
+                restSpread = true;
+            }
+            dot += vector ? dotDense(w, spread, CUT_1, CUT_2) : dotDenseSparse(w, idx, val, cut1, cut2);
+            if (dot + windows.tail2[q] * tail2 < needed) {
+                continue;
+            }
+            dot += vector ? dotDense(w, spread, CUT_2, NUM_KMERS) : dotDenseSparse(w, idx, val, cut2, to);
+            if (dot / scale > floor) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Palette slots after which {@link #anyWindowMatches} checks whether the floor is still in reach. */
+    private static final int CUT_1 = 64;
+    private static final int CUT_2 = 128;
+
+    /** Fewest windows for which spreading the candidate into a dense vector pays off. */
+    private static final int DENSE_SCAN_MIN_WINDOWS = 3;
+
+    /** Bound on the product of the norms, and so on the dot, below which {@link #dotDense} cannot overflow. */
+    private static final double DENSE_DOT_LIMIT = 2.0e9;
+
+    private static final ThreadLocal<int[]> SCAN_CANDIDATE = ThreadLocal.withInitial(() -> new int[NUM_KMERS]);
+
+    /** Exact dot of two dense vectors whose norms multiply to {@code scale}. */
+    private static long denseDot(int[] a, int[] b, double scale) {
+        if (scale < DENSE_DOT_LIMIT) {
+            return dotDense(a, b, 0, NUM_KMERS);
+        }
+        long s = 0;
+        for (int i = 0; i < NUM_KMERS; i++) {
+            s += (long) a[i] * b[i];
+        }
+        return s;
+    }
+
+    private static int dotDense(int[] a, int[] b, int from, int to) {
+        int s = 0;
+        for (int i = from; i < to; i++) {
+            s += a[i] * b[i];
+        }
+        return s;
     }
 
     // ── Reference matching ──────────────────────────────────────────────────────
@@ -1358,6 +1578,7 @@ public final class SequencesClustering {
      */
     private int findBestReference(int seq, int seqFrom, int seqTo) {
         final int seqLen = (int) sequences[seq][1];
+        final int[] dense = denseFromSparse(fwdIdx, fwdVal, seqFrom, seqTo);
         int best = -1;
         double bestSimilarity = 0;
         for (int r = 0; r < numReferenceSeqs; r++) {
@@ -1369,8 +1590,8 @@ public final class SequencesClustering {
                 continue;
             }
             double similarity = Math.max(
-                    referenceSimilarity(refFwdIdx, refFwdVal, refFwdPtr, refFwdNorm, r, seq, seqFrom, seqTo),
-                    referenceSimilarity(refRevIdx, refRevVal, refRevPtr, refRevNorm, r, seq, seqFrom, seqTo));
+                    referenceSimilarity(refFwdIdx, refFwdVal, refFwdPtr, refFwdNorm, r, dense, fwdNorm[seq]),
+                    referenceSimilarity(refRevIdx, refRevVal, refRevPtr, refRevNorm, r, dense, fwdNorm[seq]));
             if (similarity > floor && similarity > bestSimilarity) {
                 best = r;
                 bestSimilarity = similarity;
@@ -1379,14 +1600,13 @@ public final class SequencesClustering {
         return best;
     }
 
-    private double referenceSimilarity(int[] refIdx, int[] refVal, int[] refPtr, double[] refNorm, int r,
-            int seq, int seqFrom, int seqTo) {
+    private static double referenceSimilarity(int[] refIdx, int[] refVal, int[] refPtr, double[] refNorm, int r,
+            int[] dense, double norm) {
         int rFrom = refPtr[r], rTo = refPtr[r + 1];
         if ((rTo - rFrom) < MIN_COSINE_NNZ) {
             return 0;   // short/empty ref can't match
         }
-        return cosineMerge(refIdx, refVal, rFrom, rTo, refNorm[r],
-                fwdIdx, fwdVal, seqFrom, seqTo, fwdNorm[seq]);
+        return dotDenseSparse(dense, refIdx, refVal, rFrom, rTo) / (refNorm[r] * norm);   // as cosineMerge
     }
 
     // ── Containment backend (the -contain mode) ─────────────────────────────────
@@ -1574,12 +1794,7 @@ public final class SequencesClustering {
 
     /** Reverse complement of one k-mer packed 2 bits/base, first base in the high bits. */
     private static long reverseComplement(long kmer, int k) {
-        long r = 0;
-        for (int i = 0; i < k; i++) {
-            r = (r << 2) | (3 - (kmer & 3));
-            kmer >>>= 2;
-        }
-        return r;
+        return KmerIndex.reverseComplement(kmer, k);
     }
 
     /**
@@ -1636,6 +1851,11 @@ public final class SequencesClustering {
      */
     private int clusterContainment(int numSeqs) {
         this.containK = containmentK((int) sequences[numSeqs / 2][1]);   // k from the median block length
+        final KmerIndex index = indexBlocks(numSeqs);
+        if (index != null) {
+            return clusterContainmentIndexed(numSeqs, index);
+        }
+        // Too many k-mers or blocks for the index: compare the sets pair by pair instead.
         buildContainmentSets(numSeqs);
 
         final int[] active = new int[numSeqs];
@@ -1670,6 +1890,88 @@ public final class SequencesClustering {
             activeLen = w;
         }
         return nextCluster + 1;
+    }
+
+    /** Tests lower this to reach the pairwise path; see {@link #clusterContainment}. */
+    static long containmentIndexLimit = KmerIndex.MAX_WORDS;
+
+    /** Seeds whose k-mers are looked up ahead, in parallel: at most this many, or so many bases. */
+    private static final int SEED_BATCH = 256;
+    private static final int SEED_BATCH_BASES = 1 << 22;
+
+    /** The index of the k-mers that occur in at least two blocks, or null when it cannot be built. */
+    private KmerIndex indexBlocks(int numSeqs) {
+        final int k = containK;
+        long total = 0;
+        for (int j = 0; j < numSeqs; j++) {
+            total += Math.max(0, sequences[j][1] - k + 1);
+        }
+        return (total > containmentIndexLimit) ? null
+                : KmerIndex.build(numSeqs, k, 2, total, this::blockKmers);
+    }
+
+    /** The sorted distinct forward k-mers of a block. */
+    private long[] blockKmers(int j) {
+        return (cFwd != null) ? cFwd[j]
+                : forwardSetStore(store, sequences[j][0], (int) sequences[j][1], containK);
+    }
+
+    /**
+     * The greedy loop of {@link #clusterContainment} on the k-mer index: the seeds, the
+     * decisions and the ids are the same, but only the blocks that share a k-mer with the
+     * seed are looked at.
+     */
+    private int clusterContainmentIndexed(int numSeqs, KmerIndex index) {
+        final double pow4k = Math.pow(4, containK);
+        final KmerIndex.Tally tally = new KmerIndex.Tally(numSeqs);
+        final int[] batch = new int[SEED_BATCH];
+        int nextCluster = 2;
+
+        for (int j = 0; j < numSeqs;) {
+            int n = 0;
+            for (long bases = 0; j < numSeqs && n < SEED_BATCH && bases < SEED_BATCH_BASES; j++) {
+                if (clusterIds[j] == 0) {
+                    batch[n++] = j;
+                    bases += sequences[j][1];
+                }
+            }
+            final long[][] located = new long[n][];
+            IntStream.range(0, n).parallel().forEach(b -> located[b] = index.locate(blockKmers(batch[b])));
+
+            for (int b = 0; b < n; b++) {
+                final int seed = batch[b];
+                final int nSeed = index.size(seed);
+                // An earlier seed of the batch may have absorbed this one by now.
+                if (clusterIds[seed] != 0 || nSeed < MIN_SHARED_KMERS) {
+                    continue;
+                }
+                // A block before the seed is clustered or was a seed itself: never a candidate again.
+                index.countLive(located[b], tally, item -> item > seed && clusterIds[item] == 0);
+                boolean matched = false;
+                for (int t = 0; t < tally.n; t++) {
+                    final int item = tally.touched[t];
+                    final int sff = tally.same[item], sfr = tally.opposite[item];
+                    if (isContained(Math.max(sff, sfr), index.size(item), nSeed, pow4k)) {
+                        clusterIds[item] = (sff >= sfr) ? nextCluster + 1 : -(nextCluster + 1);
+                        matched = true;
+                    }
+                }
+                tally.clear();
+                if (matched) {
+                    clusterIds[seed] = ++nextCluster;
+                }
+            }
+        }
+        return nextCluster + 1;
+    }
+
+    /** Whether {@code shared} of a query's k-mers are enough to place it in the container. */
+    private static boolean isContained(int shared, int nQuery, int nContainer, double pow4k) {
+        if (shared < MIN_SHARED_KMERS) {
+            return false;
+        }
+        final double c = (double) shared / nQuery;
+        return c > containmentFloor(nQuery, nContainer, pow4k) && c >= MIN_CONTAINMENT;
     }
 
     /**
@@ -1718,12 +2020,8 @@ public final class SequencesClustering {
             if (nCand >= MIN_SHARED_KMERS) {
                 final int sff = intersectionCount(candF, seedF);   // same orientation
                 final int sfr = intersectionCount(candF, seedR);   // reverse-complement orientation
-                final int shared = Math.max(sff, sfr);
-                if (shared >= MIN_SHARED_KMERS) {
-                    final double c = (double) shared / nCand;
-                    if (c > containmentFloor(nCand, nSeed, pow4k) && c >= MIN_CONTAINMENT) {
-                        v = (sff >= sfr) ? posId : negId;
-                    }
+                if (isContained(Math.max(sff, sfr), nCand, nSeed, pow4k)) {
+                    v = (sff >= sfr) ? posId : negId;
                 }
             }
             out[p - from] = v;
@@ -1740,6 +2038,44 @@ public final class SequencesClustering {
         return matched;
     }
 
+    /** The library entry holding most k-mers of a block; ties go to the shorter, then the earlier one. */
+    private static int bestReference(long[] memF, KmerIndex index, KmerIndex.Tally tally, double pow4k) {
+        index.count(index.locate(memF), tally);
+        int best = -1, bestShared = 0;
+        for (int t = 0; t < tally.n; t++) {
+            final int r = tally.touched[t];
+            final int shared = Math.max(tally.same[r], tally.opposite[r]);
+            if (index.size(r) < MIN_SHARED_KMERS || shared < bestShared
+                    || !isContained(shared, memF.length, index.size(r), pow4k)) {
+                continue;
+            }
+            if (shared > bestShared || index.size(r) < index.size(best)
+                    || (index.size(r) == index.size(best) && r < best)) {
+                best = r;
+                bestShared = shared;
+            }
+        }
+        tally.clear();
+        return best;
+    }
+
+    /** {@link #bestReference(long[], KmerIndex, KmerIndex.Tally, double)} by comparing the sets one by one. */
+    private static int bestReference(long[] memF, long[][] rF, long[][] rR, double pow4k) {
+        int best = -1, bestShared = 0;
+        for (int r = 0; r < rF.length; r++) {
+            if (rF[r].length < MIN_SHARED_KMERS) {
+                continue;
+            }
+            final int shared = Math.max(intersectionCount(memF, rF[r]), intersectionCount(memF, rR[r]));
+            if (isContained(shared, memF.length, rF[r].length, pow4k)
+                    && (shared > bestShared || (shared == bestShared && rF[r].length < rF[best].length))) {
+                best = r;
+                bestShared = shared;
+            }
+        }
+        return best;
+    }
+
     /**
      * Containment version of {@link #matchClustersToReferences}: annotates each
      * cluster with the reference that holds most of the k-mers of its longest matching
@@ -1752,11 +2088,17 @@ public final class SequencesClustering {
      */
     private int[] matchClustersToReferencesContainment(int numSeqs, int numClusters) {
         final int n = numReferenceSeqs;
+        final int k = containK;
+        final String[] refs = referenceSeqs;
+        long total = 0;
+        for (String r : refs) {
+            total += r.length();
+        }
+        final KmerIndex index = (total > containmentIndexLimit) ? null : KmerIndex.build(n, k, 1, total,
+                r -> (refs[r].length() <= MIN_REF_LENGTH) ? EMPTY_L : forwardSet(refs[r], 0, refs[r].length(), k));
         final long[][] rF = new long[n][];
         final long[][] rR = new long[n][];
-        final String[] refs = referenceSeqs;
-        final int k = containK;
-        IntStream.range(0, n).parallel().forEach(r -> {
+        IntStream.range(0, (index != null) ? 0 : n).parallel().forEach(r -> {
             int length = refs[r].length();
             if (length <= MIN_REF_LENGTH) {
                 rF[r] = EMPTY_L;
@@ -1790,34 +2132,17 @@ public final class SequencesClustering {
         }
 
         final double pow4k = Math.pow(4, k);
+        final ThreadLocal<KmerIndex.Tally> tallies = ThreadLocal.withInitial(() -> new KmerIndex.Tally(n));
         IntStream.range(3, numClusters).parallel().forEach(clusterId -> {
             int mStart = memPtr[clusterId], mEnd = memPtr[clusterId + 1];
             for (int mi = mStart; mi < mEnd; mi++) {
                 int seq = members[mi];
-                long[] memF = cFwd[seq];
+                long[] memF = blockKmers(seq);
                 if (memF.length < MIN_SHARED_KMERS) {
                     continue;
                 }
-                int matchedRef = -1;
-                int bestShared = 0;
-                for (int r = 0; r < n; r++) {
-                    long[] refF = rF[r];
-                    if (refF.length < MIN_SHARED_KMERS) {
-                        continue;
-                    }
-                    int shared = Math.max(intersectionCount(memF, refF), intersectionCount(memF, rR[r]));
-                    if (shared < MIN_SHARED_KMERS) {
-                        continue;
-                    }
-                    double c = (double) shared / memF.length;
-                    if (c > containmentFloor(memF.length, refF.length, pow4k) && c >= MIN_CONTAINMENT) {
-                        if (shared > bestShared
-                                || (shared == bestShared && refF.length < rF[matchedRef].length)) {
-                            matchedRef = r;
-                            bestShared = shared;
-                        }
-                    }
-                }
+                int matchedRef = (index != null) ? bestReference(memF, index, tallies.get(), pow4k)
+                        : bestReference(memF, rF, rR, pow4k);
                 if (matchedRef >= 0) {
                     clusterToRef[clusterId] = matchedRef + 1;   // 1-indexed
                     break;
