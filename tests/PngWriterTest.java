@@ -1,0 +1,76 @@
+import java.awt.image.BufferedImage;
+import java.io.File;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Random;
+import javax.imageio.ImageIO;
+
+/** The PNG writer of the figures, read back with the JDK's own PNG reader. */
+final class PngWriterTest {
+
+    private PngWriterTest() {
+    }
+
+    static void run() throws Exception {
+        TestRunner.suite("PngWriter");
+        File file = File.createTempFile("totalrepeats", ".png");
+        try {
+            Random rnd = new Random(9);
+            // every bit depth and the step from palette to 24-bit colour
+            int[] colours = {1, 2, 3, 4, 5, 16, 17, 256, 257, 3000};
+            int[] depth = {1, 1, 2, 2, 4, 4, 8, 8, 24, 24};
+            for (int t = 0; t < colours.length; t++) {
+                BufferedImage image = image(rnd, 131, 60, colours[t]);
+                write(image, file, 1 + t * 7);      // strips of 1, 8, 15 ... 64 rows
+                BufferedImage back = ImageIO.read(file);
+                TestRunner.eq(colours[t] + " colours: pixels read back", 0, differing(image, back));
+                TestRunner.eq(colours[t] + " colours: bits per pixel", depth[t], back.getColorModel().getPixelSize());
+            }
+            BufferedImage dot = image(rnd, 1, 1, 1);
+            write(dot, file, 5);
+            TestRunner.eq("a single pixel", 0, differing(dot, ImageIO.read(file)));
+
+            byte[] b = Files.readAllBytes(file.toPath());
+            int at = new String(b, StandardCharsets.ISO_8859_1).indexOf("pHYs") + 4;
+            TestRunner.eq("resolution, 1200 dpi in pixels per metre", 47244, ByteBuffer.wrap(b).getInt(at));
+            TestRunner.eq("resolution unit is the metre", 1, (int) b[at + 8]);
+        } finally {
+            Files.deleteIfExists(file.toPath());
+        }
+    }
+
+    private static void write(BufferedImage image, File file, int stripRows) throws java.io.IOException {
+        PngWriter.write(image.getWidth(), image.getHeight(), 47244, file,
+                (g, top, bottom) -> g.drawImage(image, 0, 0, null), stripRows);
+    }
+
+    /** Exactly {@code colours} colours; every third row repeats the one above. */
+    private static BufferedImage image(Random rnd, int w, int h, int colours) {
+        BufferedImage image = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+        int next = 0;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int c = (next < colours) ? next++ : rnd.nextInt(colours);
+                image.setRGB(x, y, (y % 3 == 2) ? image.getRGB(x, y - 1) : c * 5003 + 77);
+                if (y % 3 == 2 && next < colours) {
+                    next--;                     // this colour was not drawn
+                }
+            }
+        }
+        return image;
+    }
+
+    private static int differing(BufferedImage a, BufferedImage b) {
+        if (a.getWidth() != b.getWidth() || a.getHeight() != b.getHeight()) {
+            return -1;
+        }
+        int n = 0;
+        for (int y = 0; y < a.getHeight(); y++) {
+            for (int x = 0; x < a.getWidth(); x++) {
+                n += (a.getRGB(x, y) == b.getRGB(x, y)) ? 0 : 1;
+            }
+        }
+        return n;
+    }
+}

@@ -57,6 +57,25 @@ final class LongCountSetTest {
         TestRunner.eq("repeated code retained", 2, p.get(3));
         TestRunner.eq("repeated code retained (2)", 2, p.get(4));
 
+        // ── pruning a large table moves the survivors to a small one ──
+        LongCountSet wideTable = new LongCountSet(1 << 16);
+        for (int i = 0; i < 40000; i++) {
+            wideTable.incrementCapped(i * 7919L, 2);
+            if (i % 100 == 0) {
+                wideTable.incrementCapped(i * 7919L, 2);
+            }
+        }
+        TestRunner.eq("prune of a large table", 39600, wideTable.retainAtLeast(2));
+        int wrong = 0;
+        for (int i = 0; i < 40000; i++) {
+            wrong += (wideTable.get(i * 7919L) == (i % 100 == 0 ? 2 : LongCountSet.NO_VALUE)) ? 0 : 1;
+        }
+        TestRunner.eq("only the repeated codes are found afterwards", 0, wrong);
+        for (int i = 0; i < 5000; i++) {
+            wideTable.incrementCapped(1_000_000_000L + i, 2);
+        }
+        TestRunner.eq("the shrunken table grows again", 5400, wideTable.size());
+
         // ── growth past the initial capacity ──
         LongCountSet big = new LongCountSet(16);
         final int n = 5000;

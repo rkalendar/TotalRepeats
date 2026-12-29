@@ -36,6 +36,76 @@ final class MaskingSequenceTest {
         TestRunner.eq("runs exactly gap bases apart are merged", joined, mask(g, 30));
         long[] global = new MaskingSequence().maskCombined(new String[]{g}, new byte[][]{new byte[g.length()]}, K, MIN, 30);
         TestRunner.eq("the shared-table masker follows gap too", new long[]{301, 230, 833, 230}, global);
+        againstBothStrands(rnd);
+    }
+
+    /** The canonical one-strand masker against a plain count of both strands. */
+    private static void againstBothStrands(Random rnd) {
+        StringBuilder sb = new StringBuilder();
+        String[] unit = {dna(rnd, 200), dna(rnd, 150)};
+        for (int i = 0; i < 12; i++) {
+            String u = unit[i % 2];
+            char[] copy = (i % 3 == 0 ? Dna.ComplementDNA(u) : u).toCharArray();
+            copy[rnd.nextInt(copy.length)] = 'r';                 // an ambiguous base
+            copy[rnd.nextInt(copy.length)] = 'a';
+            sb.append(dna(rnd, rnd.nextInt(200))).append(copy);
+            if (i % 4 == 0) {
+                sb.append("n".repeat(i + 1));
+            }
+        }
+        String s = sb.append("acgt".repeat(30)).toString();       // palindromes at even k
+        byte[] ssr = new byte[s.length()];
+        java.util.Arrays.fill(ssr, s.length() - 60, s.length() - 20, (byte) 1);
+        StringBuilder bad = new StringBuilder();
+        for (int k = 9; k <= 21; k++) {
+            int[] fast = new MaskingSequence().mask(s, ssr, k, 60, 10);
+            if (fast.length == 0 || !java.util.Arrays.equals(slowMask(s, ssr, k, 60, 10), fast)) {
+                bad.append(k).append(' ');
+            }
+        }
+        TestRunner.eq("same blocks as counting both strands, k = 9..21", "", bad.toString());
+        TestRunner.eq("a sequence shorter than k has no blocks", 0, mask("acgt", 0).length);
+    }
+
+    private static int[] slowMask(String s, byte[] ssr, int k, int min, int gap) {
+        java.util.Map<String, Integer> count = new java.util.HashMap<>();
+        String[] strands = {s, Dna.ComplementDNA(s)};
+        for (String t : strands) {
+            for (int i = 0; i + k <= t.length(); i++) {
+                count.merge(t.substring(i, i + k), 1, Integer::sum);
+            }
+        }
+        int n = s.length();
+        int[] cov = new int[n];
+        for (int strand = 0; strand < 2; strand++) {
+            for (int i = 0; i + k <= n; i++) {
+                String w = strands[strand].substring(i, i + k);
+                if (count.get(w) < 2 || w.indexOf('n') >= 0 || w.indexOf('r') >= 0 || w.indexOf('y') >= 0) {
+                    continue;
+                }
+                int from = (strand == 0) ? i : n - i - k;
+                for (int j = from; j < from + k; j++) {
+                    cov[j] += (ssr[j] == 0) ? 1 : 0;
+                }
+            }
+        }
+        java.util.List<int[]> runs = new java.util.ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            int start = i, high = 0;
+            while (i < n && cov[i] > 1) {
+                high += (cov[i++] > k / 2 - 1) ? 1 : 0;
+            }
+            if (high > 1) {
+                int[] last = runs.isEmpty() ? null : runs.get(runs.size() - 1);
+                if (last != null && start - last[1] <= gap) {
+                    last[1] = i;
+                } else {
+                    runs.add(new int[]{start, i});
+                }
+            }
+        }
+        return runs.stream().filter(r -> r[1] - r[0] > min)
+                .flatMapToInt(r -> java.util.stream.IntStream.of(r[0], r[1] - r[0])).toArray();
     }
 
     private static int[] mask(String s, int gap) {
