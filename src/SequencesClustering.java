@@ -1,9 +1,13 @@
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntFunction;
+import java.util.function.IntUnaryOperator;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
 /**
@@ -97,12 +101,20 @@ public final class SequencesClustering {
 
     // ── Containment backend tuning (the -contain mode) ──────────────────────────
     // A separate, asymmetric measure for sequences of very different length: a
-    // short block is absorbed into a longer seed when most of its canonical
-    // k-mers occur in that seed. Ported from GeneDistance's -contain. It is an
-    // alternative to the composition-profile measure, not a stage of it.
+    // short block is absorbed into a longer seed when half of its canonical k-mers
+    // occur in that seed, or when those it still shares stand in the order of the
+    // seed over half of its length. The first test is ported from GeneDistance's
+    // -contain. It is an alternative to the composition-profile measure, not a stage of it.
     private static final int CONTAIN_K_MIN = 11;         // odd: a k-mer cannot be its own reverse complement
     private static final int CONTAIN_K_MAX = 24;         // 2*k <= 48 bits, always safe in a long
-    private static final double MIN_CONTAINMENT = 0.50;  // share of a block's k-mers that must occur in the seed
+    private static final double MIN_CONTAINMENT = 0.50;  // share of a block's k-mers, or of its bases in shared runs
+    /**
+     * Share of a block's k-mers that must occur in the seed beyond the chance level before the
+     * order of the shared ones is looked at. A copy that differs in a fifth of its bases keeps
+     * twice as much over half of its length, unrelated blocks almost never have it; without
+     * this test they are most of the pairs whose sequences would be compared.
+     */
+    private static final double MIN_INTACT = 0.02;
     private static final int MIN_SHARED_KMERS = 5;       // fewer shared k-mers than this is treated as chance
     private static final long[] EMPTY_L = new long[0];
 
@@ -1792,6 +1804,11 @@ public final class SequencesClustering {
         return sortDedup(fbuf, m);
     }
 
+    /** 0..3 for a, c, g, t of either case, -1 for anything else. */
+    static int baseCode(char ch) {
+        return (ch < 128) ? BASE_CODE[ch] : -1;
+    }
+
     /** Reverse complement of one k-mer packed 2 bits/base, first base in the high bits. */
     private static long reverseComplement(long kmer, int k) {
         return KmerIndex.reverseComplement(kmer, k);
@@ -1898,6 +1915,8 @@ public final class SequencesClustering {
     /** Seeds whose k-mers are looked up ahead, in parallel: at most this many, or so many bases. */
     private static final int SEED_BATCH = 256;
     private static final int SEED_BATCH_BASES = 1 << 22;
+    /** Blocks sharing a k-mer with the seed from which on they are judged in parallel. */
+    private static final int PARALLEL_PLACEMENT_THRESHOLD = 16;
 
     /** The index of the k-mers that occur in at least two blocks, or null when it cannot be built. */
     private KmerIndex indexBlocks(int numSeqs) {
@@ -1925,6 +1944,7 @@ public final class SequencesClustering {
         final double pow4k = Math.pow(4, containK);
         final KmerIndex.Tally tally = new KmerIndex.Tally(numSeqs);
         final int[] batch = new int[SEED_BATCH];
+        final int[] placed = new int[numSeqs];
         int nextCluster = 2;
 
         for (int j = 0; j < numSeqs;) {
@@ -1947,12 +1967,20 @@ public final class SequencesClustering {
                 }
                 // A block before the seed is clustered or was a seed itself: never a candidate again.
                 index.countLive(located[b], tally, item -> item > seed && clusterIds[item] == 0);
+                final Container container = container(seed);
+                IntStream items = IntStream.range(0, tally.n);
+                if (tally.n >= PARALLEL_PLACEMENT_THRESHOLD) {
+                    items = items.parallel();
+                }
+                items.forEach(t -> {
+                    final int item = tally.touched[t];
+                    placed[t] = placement(item, index.size(item), tally.same[item], tally.opposite[item],
+                            container, nSeed, pow4k);
+                });
                 boolean matched = false;
                 for (int t = 0; t < tally.n; t++) {
-                    final int item = tally.touched[t];
-                    final int sff = tally.same[item], sfr = tally.opposite[item];
-                    if (isContained(Math.max(sff, sfr), index.size(item), nSeed, pow4k)) {
-                        clusterIds[item] = (sff >= sfr) ? nextCluster + 1 : -(nextCluster + 1);
+                    if (placed[t] != 0) {
+                        clusterIds[tally.touched[t]] = placed[t] * (nextCluster + 1);
                         matched = true;
                     }
                 }
@@ -1965,13 +1993,68 @@ public final class SequencesClustering {
         return nextCluster + 1;
     }
 
-    /** Whether {@code shared} of a query's k-mers are enough to place it in the container. */
-    private static boolean isContained(int shared, int nQuery, int nContainer, double pow4k) {
+    /**
+     * Whether a query belongs in a container that holds {@code shared} of its k-mers. They
+     * must be more than chance puts there ({@link #containmentFloor}, {@link #MIN_INTACT}), and then either half of
+     * the query's k-mers or half of its bases must be in the container. The second test,
+     * {@code inRuns}, is what a diverged copy passes: few of its k-mers are intact, but they
+     * stand in the order of the container all along the copy ({@link SharedRuns}). It needs
+     * the sequences, so it is asked last.
+     */
+    private static boolean isContained(int shared, int nQuery, int nContainer, double pow4k, BooleanSupplier inRuns) {
         if (shared < MIN_SHARED_KMERS) {
             return false;
         }
         final double c = (double) shared / nQuery;
-        return c > containmentFloor(nQuery, nContainer, pow4k) && c >= MIN_CONTAINMENT;
+        return c > containmentFloor(nQuery, nContainer, pow4k)
+                && (c >= MIN_CONTAINMENT || (c - nContainer / pow4k >= MIN_INTACT && inRuns.getAsBoolean()));
+    }
+
+    /** A sequence that others are tested against; its k-mer places are built when first asked for. */
+    private static final class Container {
+
+        private final Supplier<String> text;
+        private final int k;
+        private SharedRuns runs;
+
+        Container(Supplier<String> text, int k) {
+            this.text = text;
+            this.k = k;
+        }
+
+        private synchronized SharedRuns runs() {
+            if (runs == null) {
+                runs = new SharedRuns(text.get(), k);
+            }
+            return runs;
+        }
+
+        /** Whether at least MIN_CONTAINMENT of the query, or of its reverse complement, lies in shared runs. */
+        boolean holdsRunsOf(String query, boolean reverse) {
+            return runs().covered(reverse ? Dna.ComplementDNA(query) : query) >= MIN_CONTAINMENT * query.length();
+        }
+    }
+
+    private Container container(int seed) {
+        return new Container(() -> blockText(seed), containK);
+    }
+
+    private String blockText(int j) {
+        return store.substring(sequences[j][0], sequences[j][0] + sequences[j][1]);
+    }
+
+    /**
+     * Where a block with {@code same} k-mers of the seed in its own orientation and
+     * {@code opposite} in the other belongs: 1 = with the seed, -1 = with it as a reverse
+     * complement, 0 = not with it.
+     */
+    private int placement(int item, int nItem, int same, int opposite, Container seed, int nSeed, double pow4k) {
+        final boolean reverse = same < opposite;
+        if (!isContained(Math.max(same, opposite), nItem, nSeed, pow4k,
+                () -> seed.holdsRunsOf(blockText(item), reverse))) {
+            return 0;
+        }
+        return reverse ? -1 : 1;
     }
 
     /**
@@ -1979,8 +2062,8 @@ public final class SequencesClustering {
      * share of its forward k-mers found in the seed is measured in both
      * orientations — {@code sff} against the seed's forward set, {@code sfr}
      * against the seed's reverse-complement set — and the larger decides both
-     * membership and strand. A candidate is absorbed when it clears both
-     * {@link #containmentFloor} and MIN_CONTAINMENT; it is assigned {@code +clusterId} for a forward
+     * membership and strand. A candidate is absorbed when {@link #isContained} says so;
+     * it is assigned {@code +clusterId} for a forward
      * match and {@code -clusterId} for a reverse one, which is how the strand
      * reaches the report (the caller turns a negative id into a negative length).
      *
@@ -2001,7 +2084,7 @@ public final class SequencesClustering {
             return 0;   // seed too small: no candidate can reach MIN_SHARED_KMERS
         }
 
-        final int posId = clusterId, negId = -clusterId;
+        final Container container = container(seedIdx);
         final int[] act = active;
         final long[][] F = cFwd;
         final double pow4k = Math.pow(4, containK);
@@ -2020,9 +2103,7 @@ public final class SequencesClustering {
             if (nCand >= MIN_SHARED_KMERS) {
                 final int sff = intersectionCount(candF, seedF);   // same orientation
                 final int sfr = intersectionCount(candF, seedR);   // reverse-complement orientation
-                if (isContained(Math.max(sff, sfr), nCand, nSeed, pow4k)) {
-                    v = (sff >= sfr) ? posId : negId;
-                }
+                v = clusterId * placement(j, nCand, sff, sfr, container, nSeed, pow4k);
             }
             out[p - from] = v;
         });
@@ -2038,42 +2119,36 @@ public final class SequencesClustering {
         return matched;
     }
 
-    /** The library entry holding most k-mers of a block; ties go to the shorter, then the earlier one. */
-    private static int bestReference(long[] memF, KmerIndex index, KmerIndex.Tally tally, double pow4k) {
-        index.count(index.locate(memF), tally);
-        int best = -1, bestShared = 0;
-        for (int t = 0; t < tally.n; t++) {
-            final int r = tally.touched[t];
-            final int shared = Math.max(tally.same[r], tally.opposite[r]);
-            if (index.size(r) < MIN_SHARED_KMERS || shared < bestShared
-                    || !isContained(shared, memF.length, index.size(r), pow4k)) {
-                continue;
-            }
-            if (shared > bestShared || index.size(r) < index.size(best)
-                    || (index.size(r) == index.size(best) && r < best)) {
-                best = r;
-                bestShared = shared;
-            }
-        }
-        tally.clear();
-        return best;
+    /** Counts the k-mers that a block shares with library entry r, as same << 32 | opposite. */
+    private interface SharedWith {
+        long count(int r);
     }
 
-    /** {@link #bestReference(long[], KmerIndex, KmerIndex.Tally, double)} by comparing the sets one by one. */
-    private static int bestReference(long[] memF, long[][] rF, long[][] rR, double pow4k) {
-        int best = -1, bestShared = 0;
-        for (int r = 0; r < rF.length; r++) {
-            if (rF[r].length < MIN_SHARED_KMERS) {
-                continue;
-            }
-            final int shared = Math.max(intersectionCount(memF, rF[r]), intersectionCount(memF, rR[r]));
-            if (isContained(shared, memF.length, rF[r].length, pow4k)
-                    && (shared > bestShared || (shared == bestShared && rF[r].length < rF[best].length))) {
-                best = r;
-                bestShared = shared;
-            }
-        }
-        return best;
+    /**
+     * The library entry that contains the block ({@link #isContained}) and holds most of its
+     * k-mers, or -1; ties go to the shorter, then the earlier entry.
+     *
+     * @param entries the entries that may share a k-mer with the block
+     */
+    private int bestReference(int block, int nBlock, IntStream entries, SharedWith shared, IntUnaryOperator size,
+            Container[] references, double pow4k) {
+        final int[] best = entries.filter(r -> size.applyAsInt(r) >= MIN_SHARED_KMERS && most(shared.count(r)) >= MIN_SHARED_KMERS)
+                .boxed()
+                .sorted(Comparator.<Integer>comparingInt(r -> -most(shared.count(r)))
+                        .thenComparingInt(size::applyAsInt).thenComparingInt(r -> r))
+                .mapToInt(Integer::intValue)
+                .filter(r -> isContained(most(shared.count(r)), nBlock, size.applyAsInt(r), pow4k,
+                        () -> references[r].holdsRunsOf(blockText(block), (int) (shared.count(r) >>> 32) < (int) shared.count(r))))
+                .limit(1).toArray();
+        return (best.length == 0) ? -1 : best[0];
+    }
+
+    private static int most(long shared) {
+        return Math.max((int) (shared >>> 32), (int) shared);
+    }
+
+    private static long pack(int same, int opposite) {
+        return (long) same << 32 | opposite;
     }
 
     /**
@@ -2132,6 +2207,8 @@ public final class SequencesClustering {
         }
 
         final double pow4k = Math.pow(4, k);
+        final Container[] references = new Container[n];
+        Arrays.setAll(references, r -> new Container(() -> refs[r], k));
         final ThreadLocal<KmerIndex.Tally> tallies = ThreadLocal.withInitial(() -> new KmerIndex.Tally(n));
         IntStream.range(3, numClusters).parallel().forEach(clusterId -> {
             int mStart = memPtr[clusterId], mEnd = memPtr[clusterId + 1];
@@ -2141,8 +2218,21 @@ public final class SequencesClustering {
                 if (memF.length < MIN_SHARED_KMERS) {
                     continue;
                 }
-                int matchedRef = (index != null) ? bestReference(memF, index, tallies.get(), pow4k)
-                        : bestReference(memF, rF, rR, pow4k);
+                int matchedRef;
+                if (index != null) {
+                    final KmerIndex.Tally tally = tallies.get();
+                    index.count(index.locate(memF), tally);
+                    matchedRef = bestReference(seq, memF.length, Arrays.stream(tally.touched, 0, tally.n),
+                            r -> pack(tally.same[r], tally.opposite[r]), index::size, references, pow4k);
+                    tally.clear();
+                } else {
+                    final long[] shared = new long[n];
+                    for (int r = 0; r < n; r++) {
+                        shared[r] = pack(intersectionCount(memF, rF[r]), intersectionCount(memF, rR[r]));
+                    }
+                    matchedRef = bestReference(seq, memF.length, IntStream.range(0, n), r -> shared[r],
+                            r -> rF[r].length, references, pow4k);
+                }
                 if (matchedRef >= 0) {
                     clusterToRef[clusterId] = matchedRef + 1;   // 1-indexed
                     break;

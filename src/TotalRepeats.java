@@ -19,7 +19,7 @@ public class TotalRepeats {
     /** Release identifier, printed by -version, in the help header, at the start of
      *  every run and in the header of every annotation table, so that any output
      *  file can be traced to the build that produced it. */
-    public static final String VERSION = "4.4.1";
+    public static final String VERSION = "4.5.0";
 
     /** Boolean mode flags, canonical form: leading dashes stripped, lowercased. */
     private static final Set<String> KNOWN_FLAGS = Set.of(
@@ -214,9 +214,6 @@ public class TotalRepeats {
             }
             if (amask && (readmask || extupmask || readgff || extract || maskfiles || combine == 3)) {
                 System.err.println("Warning: -amask has no effect here: this mode does not mask sequences");
-            } else if (amask && clusterMode == SequencesClustering.MODE_CONTAIN && !maskonly && combine != 4) {
-                System.err.println("Warning: -amask with -contain leaves most diverged copies ungrouped: they are masked in full,"
-                        + " and a whole diverged copy shares too few k-mers for -contain. Use -vector (the default) with -amask");
             }
             // -msa / -msa=N: align the copies of every family to its seed after clustering.
             int msa = -1;                  // -1 = off, 0 = every copy, N = the N longest copies
@@ -496,7 +493,8 @@ public class TotalRepeats {
             "                       to share an exact k-mer, which containment cannot",
             "  -contain             Cluster by asymmetric k-mer containment instead. Groups blocks of",
             "                       very different length (a short element contained in a long one)",
-            "                       and reverse-complement copies. Costs ~8 bytes per distinct k-mer",
+            "                       and diverged copies whose shared k-mers keep their order, on",
+            "                       either strand. Costs ~8 bytes per distinct k-mer",
             "                       per block, so a large combined run wants -Xmx; no effect in",
             "                       -homology mode, which does not cluster",
             "",
