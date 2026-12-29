@@ -82,24 +82,23 @@ final class MaskingPairwiseAlignmentSequenceTest {
 
         // Regression: STR bases were reported as a repeat block as well.
         String str = dna(rnd, 500) + "ca".repeat(100) + dna(rnd, 500);
-        byte[] ssr = new byte[str.length()];
-        Arrays.fill(ssr, 500, 700, (byte) 1);
+        int[] ssr = {500, 200};
         TestRunner.eq("an STR is no repeat block", new int[0],
                 new MaskingPairwiseAlignmentSequence().mask(str, ssr, K, MIN, GAP));
 
         // Regression: every run of N inside the sequence counted k-1 bases too many.
         String n = dna(rnd, 200) + "n".repeat(50) + dna(rnd, 200) + "n".repeat(69) + "r" + dna(rnd, 200);
         MaskingPairwiseAlignmentSequence m = new MaskingPairwiseAlignmentSequence();
-        m.mask(n, new byte[n.length()], K, MIN, GAP);
+        m.mask(n, NO_STR, K, MIN, GAP);
         TestRunner.eq("gap and ambiguous bases are counted once", 120L, m.gapsLength());
-        m.mask(s, new byte[s.length()], K, MIN, 30);
+        m.mask(s, NO_STR, K, MIN, 30);
         TestRunner.eq("repeat length is the sum of the blocks", 460L, m.repeatLength());
     }
 
     private static void combined(Random rnd) {
         String a = dna(rnd, 100);
         String[] seqs = {dna(rnd, 300) + "aa" + a + "aa" + dna(rnd, 300), dna(rnd, 200) + "cc" + a + "cc" + dna(rnd, 200)};
-        byte[][] ssr = {new byte[seqs[0].length()], new byte[seqs[1].length()]};
+        int[][] ssr = {NO_STR, NO_STR};
         TestRunner.eq("a copy in another sequence makes a repeat", new long[]{302, 100, 704 + 202, 100},
                 new MaskingPairwiseAlignmentSequence().maskCombined(seqs, ssr, K, MIN, GAP));
 
@@ -107,7 +106,7 @@ final class MaskingPairwiseAlignmentSequenceTest {
         String[] halves = {dna(rnd, 200) + "c" + a, a + "g" + dna(rnd, 200)};
         TestRunner.eq("no block crosses from one sequence into the next", new long[]{201, 100, 301, 100},
                 new MaskingPairwiseAlignmentSequence().maskCombined(halves,
-                        new byte[][]{new byte[301], new byte[301]}, K, MIN, GAP));
+                        new int[][]{NO_STR, NO_STR}, K, MIN, GAP));
         TestRunner.ok("the size limit of one comparison", MaskingPairwiseAlignmentSequence.fits(2_000_000_000L, 5)
                 && !MaskingPairwiseAlignmentSequence.fits(2_147_483_600L, 60));
     }
@@ -118,12 +117,14 @@ final class MaskingPairwiseAlignmentSequenceTest {
         String s = dna(rnd, 300) + "a" + arm + Dna.ComplementDNA(arm) + "a" + dna(rnd, 300);
         for (int k : new int[]{18, 19}) {
             TestRunner.eq("an inverted repeat without a spacer, k=" + k, new int[]{301, 120},
-                    new MaskingPairwiseAlignmentSequence().mask(s, new byte[s.length()], k, MIN, GAP));
+                    new MaskingPairwiseAlignmentSequence().mask(s, NO_STR, k, MIN, GAP));
         }
     }
 
+    private static final int[] NO_STR = {};
+
     private static int[] mask(String s, int gap) {
-        return new MaskingPairwiseAlignmentSequence().mask(s, new byte[s.length()], K, MIN, gap);
+        return new MaskingPairwiseAlignmentSequence().mask(s, NO_STR, K, MIN, gap);
     }
 
     private static int covered(int[] blocks, int from, int length) {

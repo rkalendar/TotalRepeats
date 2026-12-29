@@ -19,6 +19,7 @@ final class SequencesClusteringTest {
         containment(rnd);
         divergedCopies(rnd);
         defaultMeasure(rnd);
+        familyRows();
     }
 
     /** Which calibration windows hold a common k-mer. */
@@ -276,6 +277,33 @@ final class SequencesClusteringTest {
             }
         }
         return new String(c);
+    }
+
+    /** The rows of the family table, against one search per cluster. */
+    private static void familyRows() {
+        Random rnd = new Random(77);
+        int bad = 0;
+        for (int t = 0; t < 50; t++) {
+            int ncl = 3 + rnd.nextInt(12);
+            int[] q = rnd.ints(rnd.nextInt(80), 0, ncl).map(id -> id < 3 ? 0 : rnd.nextBoolean() ? id : -id).toArray();
+            long[][] d = new long[q.length][];
+            for (int i = 0; i < d.length; i++) {
+                d[i] = new long[]{rnd.nextLong(1L << 40), 1 + rnd.nextInt(5000)};
+            }
+            long[][] rows = TotalRepeatsSearching.familyRows(d, q, ncl);
+            bad += (rows.length == ncl - 1) ? 0 : 1;
+            for (int j = 2; j <= ncl; j++) {
+                java.util.List<Long> want = new java.util.ArrayList<>();
+                for (int i = 0; i < q.length; i++) {
+                    if (Math.abs(q[i] == 0 ? 2 : q[i]) == j) {
+                        want.add(d[i][0]);
+                        want.add(q[i] < 0 ? -d[i][1] : d[i][1]);
+                    }
+                }
+                bad += want.equals(java.util.Arrays.stream(rows[j - 2]).boxed().toList()) ? 0 : 1;
+            }
+        }
+        TestRunner.eq("the family table lists every cluster in block order", 0, bad);
     }
 
     static String dna(Random rnd, int n) {

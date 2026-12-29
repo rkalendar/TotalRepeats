@@ -32,7 +32,7 @@ final class MaskingSequenceTest {
         int[] joined = {301, 230, 833, 230};
         TestRunner.eq("runs further apart than gap stay separate", split, mask(g, 29));
         TestRunner.eq("runs exactly gap bases apart are merged", joined, mask(g, 30));
-        long[] global = new MaskingSequence().maskCombined(new String[]{g}, new byte[][]{new byte[g.length()]}, K, MIN, 30);
+        long[] global = new MaskingSequence().maskCombined(new String[]{g}, new int[][]{{}}, K, MIN, 30);
         TestRunner.eq("the shared-table masker follows gap too", new long[]{301, 230, 833, 230}, global);
         againstBothStrands(rnd);
     }
@@ -53,10 +53,13 @@ final class MaskingSequenceTest {
         }
         String s = sb.append("acgt".repeat(30)).toString();       // palindromes at even k
         byte[] ssr = new byte[s.length()];
-        java.util.Arrays.fill(ssr, s.length() - 60, s.length() - 20, (byte) 1);
+        int[] str = {0, 3, 40, 7, 47, 1, 400, 90, 1000, 64, s.length() - 60, 40, s.length() - 5, 5};
+        for (int i = 0; i < str.length; i += 2) {
+            java.util.Arrays.fill(ssr, str[i], str[i] + str[i + 1], (byte) 1);
+        }
         StringBuilder bad = new StringBuilder();
         for (int k = 9; k <= 21; k++) {
-            int[] fast = new MaskingSequence().mask(s, ssr, k, 60, 10);
+            int[] fast = new MaskingSequence().mask(s, str, k, 60, 10);
             if (fast.length == 0 || !java.util.Arrays.equals(slowMask(s, ssr, k, 60, 10), fast)) {
                 bad.append(k).append(' ');
             }
@@ -107,7 +110,7 @@ final class MaskingSequenceTest {
     }
 
     private static int[] mask(String s, int gap) {
-        return new MaskingSequence().mask(s, new byte[s.length()], K, MIN, gap);
+        return new MaskingSequence().mask(s, new int[0], K, MIN, gap);
     }
 
     private static String dna(Random rnd, int n) {

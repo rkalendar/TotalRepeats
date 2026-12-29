@@ -278,6 +278,30 @@ final class CliTest {
                     && Files.readString(out.resolve("c.fa.msk"), UTF_8).startsWith(">rc "));
             TestRunner.eq(mode + " does not fail because of a stray text file", 0, lastStatus);
         }
+
+        // Regression: -collate and -joint ignored -maskonly without notice and ran in full.
+        // The masks are those of the complete run, and nothing else is written.
+        for (String mode : new String[]{"-collate", "-joint"}) {
+            Path full = tmp.resolve("names" + mode);
+            Path mask = Files.createDirectories(tmp.resolve("names" + mode + "-maskonly"));
+            String log = runMain(dir.toString(), mode, "-maskonly", "-out=" + mask);
+            TestRunner.eq(mode + " -maskonly ends well", 0, lastStatus);
+            try (var list = Files.list(mask)) {
+                TestRunner.eq(mode + " -maskonly writes the masks and nothing else", "[a.fa.msk, c.fa.msk]",
+                        list.map(f -> f.getFileName().toString()).sorted().toList().toString());
+            }
+            TestRunner.ok(mode + " -maskonly writes the masks of a complete run",
+                    Files.mismatch(full.resolve("a.fa.msk"), mask.resolve("a.fa.msk")) == -1
+                    && Files.mismatch(full.resolve("c.fa.msk"), mask.resolve("c.fa.msk")) == -1);
+            TestRunner.ok(mode + " -maskonly does not cluster", !log.contains("Clustering started"));
+            TestRunner.eq(mode + " -maskonly prints the coverage of every genome", 2L,
+                    log.lines().filter(x -> x.startsWith("Sequence coverage by repeats=")).count());
+        }
+
+        // -combinemask takes masks as its input: stopping after them would do nothing
+        Path again = Files.createDirectories(tmp.resolve("names-combinemask"));
+        String log = runMain(tmp.resolve("names-joint-maskonly").toString(), "-combinemask", "-maskonly", "-out=" + again);
+        TestRunner.ok("-combinemask clusters whether or not -maskonly is given", log.contains("Clustering started"));
     }
 
     // ── -amask: the same rules and reports as the default masker ────────────

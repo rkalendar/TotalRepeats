@@ -45,6 +45,35 @@ final class SharedRunsTest {
         TestRunner.eq("a tandem array covers its own repeats", 1700,
                 new SharedRuns(tandem, K).covered(tandem.substring(500, 2200)));
 
+        // A part of a longer text, either strand; ambiguous letters are ambiguous on both.
+        int wrong = 0;
+        for (int t = 0; t < 200; t++) {
+            String piece = mutate(rnd, unit.substring(rnd.nextInt(500), 700 + rnd.nextInt(1200)), 0.1 + 0.1 * rnd.nextDouble(), 0.01);
+            piece = (t % 4 == 0) ? piece.replace("aca", "nna") : piece;
+            String text = dna(rnd, rnd.nextInt(90)) + piece + dna(rnd, 30), other = Dna.ComplementDNA(text);
+            int want = runs.covered(piece), at = text.indexOf(piece);
+            for (int bases : new int[]{1, piece.length() / 2, want, want + 1}) {
+                wrong += runs.covers(text, at, piece.length(), false, bases) == (want >= bases) ? 0 : 1;
+                wrong += runs.covers(other, text.length() - at - piece.length(), piece.length(), true, bases) == (want >= bases) ? 0 : 1;
+            }
+        }
+        TestRunner.eq("a part of a text, or its other strand, gets the same answer", 0, wrong);
+
+        // The parts that hold shared k-mers must never exclude what is covered.
+        int excluded = 0, spared = 0;
+        for (int t = 0; t < 400; t++) {
+            String query = dna(rnd, rnd.nextInt(600)) + mutate(rnd, unit.substring(0, 60 + rnd.nextInt(1500)), 0.15, 0.01) + dna(rnd, rnd.nextInt(600));
+            int positions = query.length() - K + 1, parts = 0, bases = query.length() / 2;
+            for (int i = 0; i < positions; i++) {
+                parts |= unit.contains(query.substring(i, i + K)) ? 1 << i / SharedRuns.partLength(positions) : 0;
+            }
+            boolean possible = SharedRuns.possible(parts, positions, K, bases);
+            excluded += (!possible && new SharedRuns(unit, K).covers(query, bases)) ? 1 : 0;
+            spared += possible ? 0 : 1;
+        }
+        TestRunner.eq("no covered sequence is excluded by its parts", 0, excluded);
+        TestRunner.ok("the parts exclude many others: " + spared, spared > 50);
+
         // Against the plain definition, on random, diverged and tandem text, one instance after another.
         int differ = 0, covered = 0, undecided = 0;
         for (int t = 0; t < 300; t++) {
@@ -63,6 +92,18 @@ final class SharedRunsTest {
         TestRunner.eq("the runs are those of the plain definition", 0, differ);
         TestRunner.eq("stopping early gives the same answer", 0, undecided);
         TestRunner.ok("the fixture has shared runs", covered > 150);
+
+        // Regression: each query cleared a table as long as the container.
+        SharedRuns satellite = new SharedRuns(mutate(rnd, unit.substring(0, 171).repeat(18000), 0.05, 0), K);
+        String shortCopy = mutate(rnd, unit.substring(0, 171).repeat(2), 0.1, 0);
+        int found = 0;
+        long begin = System.nanoTime();
+        for (int i = 0; i < 2000; i++) {
+            found += satellite.covers(shortCopy, 171) ? 1 : 0;
+        }
+        double took = (System.nanoTime() - begin) / 1e9;
+        TestRunner.eq("a short copy is found in a satellite array of 3 Mb", 2000, found);
+        TestRunner.ok("a query costs no more for a long container: " + took + " s", took < 4);
 
         // Regression: all pairs of k-mers of two tandem arrays were collected and sorted.
         String a = mutate(rnd, unit.substring(0, 180).repeat(600), 0.15, 0), b = mutate(rnd, unit.substring(0, 180).repeat(600), 0.15, 0);
