@@ -5,6 +5,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntFunction;
 import java.util.function.IntSupplier;
@@ -1727,6 +1728,11 @@ public final class SequencesClustering {
      * first base in the high bits. May be empty.
      */
     private static long[] forwardSet(String seq, int offset, int length, int k) {
+        return kmerSet(seq, offset, length, k, true);
+    }
+
+    /** {@link #forwardSet}, in the order of first occurrence unless {@code sorted}. */
+    private static long[] kmerSet(String seq, int offset, int length, int k, boolean sorted) {
         if (length < k) {
             return EMPTY_L;
         }
@@ -1753,7 +1759,43 @@ public final class SequencesClustering {
                 m++;
             }
         }
-        return sortDedup(fbuf, m);
+        return sorted ? sortDedup(fbuf, m) : hashDedup(fbuf, m);
+    }
+
+    /** Up to this many k-mers are told apart with a hash table, which then has 1 MB; more are sorted. */
+    static final int MAX_HASHED = 1 << 16;
+    private static final ThreadLocal<long[]> HASH = ThreadLocal.withInitial(() -> new long[1 << 10]);
+
+    /**
+     * The distinct values of the first m, in the order of first occurrence. Several times
+     * faster than sorting them, for users who do not need the order. Overwrites a.
+     */
+    static long[] hashDedup(long[] a, int m) {
+        if (m > MAX_HASHED) {
+            return sortDedup(a, m);
+        }
+        final int bits = Math.max(4, 33 - Integer.numberOfLeadingZeros(m));      // 2 to 4 slots per value
+        long[] table = HASH.get();
+        if (table.length < 1 << bits) {
+            table = new long[1 << bits];
+            HASH.set(table);
+        } else {
+            Arrays.fill(table, 0, 1 << bits, 0);
+        }
+        final int mask = (1 << bits) - 1;
+        int d = 0;
+        for (int i = 0; i < m; i++) {
+            final long stored = a[i] + 1;                        // 0 = free slot
+            int slot = (int) (a[i] * 0x9E3779B97F4A7C15L >>> (64 - bits));
+            while (table[slot] != 0 && table[slot] != stored) {
+                slot = (slot + 1) & mask;
+            }
+            if (table[slot] == 0) {
+                table[slot] = stored;
+                a[d++] = a[i];
+            }
+        }
+        return Arrays.copyOf(a, d);
     }
 
     /**
@@ -1762,7 +1804,7 @@ public final class SequencesClustering {
      * inside one segment), falling back to per-base global access only for the
      * rare block that spans a boundary. Mirrors {@link #accumulateKmers}.
      */
-    private static long[] forwardSetStore(SeqStore store, long offset, int length, int k) {
+    private static long[] kmerSetStore(SeqStore store, long offset, int length, int k, boolean sorted) {
         if (length < k) {
             return EMPTY_L;
         }
@@ -1771,9 +1813,9 @@ public final class SequencesClustering {
         String s = store.segment(seg);
         long local = offset - segStart;
         if (local + length <= s.length()) {
-            return forwardSet(s, (int) local, length, k);
+            return kmerSet(s, (int) local, length, k, sorted);
         }
-        return forwardSetSpanning(store, offset, length, k);
+        return forwardSetSpanning(store, offset, length, k);        // sorted: rare, and allowed in any case
     }
 
     private static long[] forwardSetSpanning(SeqStore store, long offset, int length, int k) {
@@ -1852,7 +1894,7 @@ public final class SequencesClustering {
         IntStream.range(0, numSeqs).parallel().forEach(j -> {
             long offset = seqData[j][0];
             int length = (int) seqData[j][1];   // a repeat block always fits in an int
-            tF[j] = forwardSetStore(st, offset, length, k);
+            tF[j] = kmerSetStore(st, offset, length, k, true);
         });
         cFwd = tF;
     }
@@ -1931,13 +1973,19 @@ public final class SequencesClustering {
             total += Math.max(0, sequences[j][1] - k + 1);
         }
         return (total > containmentIndexLimit) ? null
-                : KmerIndex.build(numSeqs, k, 2, total, this::blockKmers);
+                : KmerIndex.build(numSeqs, k, 2, total, this::distinctKmers);
     }
 
     /** The sorted distinct forward k-mers of a block. */
     private long[] blockKmers(int j) {
         return (cFwd != null) ? cFwd[j]
-                : forwardSetStore(store, sequences[j][0], (int) sequences[j][1], containK);
+                : kmerSetStore(store, sequences[j][0], (int) sequences[j][1], containK, true);
+    }
+
+    /** {@link #blockKmers} in any order, but in the same one every time: what the index needs. */
+    private long[] distinctKmers(int j) {
+        return (cFwd != null) ? cFwd[j]
+                : kmerSetStore(store, sequences[j][0], (int) sequences[j][1], containK, false);
     }
 
     /**
@@ -1950,6 +1998,7 @@ public final class SequencesClustering {
         final KmerIndex.Tally tally = new KmerIndex.Tally(numSeqs);
         final int[] batch = new int[SEED_BATCH];
         final int[] placed = new int[numSeqs];
+        final long[] ask = new long[numSeqs];
         int nextCluster = 2;
 
         for (int j = 0; j < numSeqs;) {
@@ -1961,7 +2010,7 @@ public final class SequencesClustering {
                 }
             }
             final long[][] located = new long[n][];
-            IntStream.range(0, n).parallel().forEach(b -> located[b] = index.locate(blockKmers(batch[b])));
+            IntStream.range(0, n).parallel().forEach(b -> located[b] = index.locate(distinctKmers(batch[b])));
 
             for (int b = 0; b < n; b++) {
                 final int seed = batch[b];
@@ -1979,9 +2028,19 @@ public final class SequencesClustering {
                 }
                 items.forEach(t -> {
                     final int item = tally.touched[t];
-                    placed[t] = placement(item, index.size(item), tally.same[item], tally.opposite[item],
-                            container, nSeed, pow4k);
+                    final int same = tally.same[item], opposite = tally.opposite[item];
+                    final int v = byShare(Math.max(same, opposite), index.size(item), nSeed, pow4k);
+                    placed[t] = (v == YES && same < opposite) ? -YES : v;
                 });
+                int asked = 0;
+                for (int t = 0; t < tally.n; t++) {
+                    if (placed[t] == ASK_ORDER) {
+                        ask[asked++] = (long) tally.touched[t] << 32 | t;
+                    }
+                }
+                if (asked > 0) {
+                    askOrder(ask, asked, tally, container, placed);
+                }
                 boolean matched = false;
                 for (int t = 0; t < tally.n; t++) {
                     if (placed[t] != 0) {
@@ -1999,6 +2058,27 @@ public final class SequencesClustering {
     }
 
     /**
+     * Compares the sequences of the blocks that their share of k-mers leaves undecided. The
+     * threads take them one by one, the longest first: a few tandem arrays may need more time
+     * than all other blocks together, and must not wait for each other in one thread.
+     */
+    private void askOrder(long[] ask, int asked, KmerIndex.Tally tally, Container container, int[] placed) {
+        Arrays.sort(ask, 0, asked);                              // by block number: by length, descending
+        final AtomicInteger next = new AtomicInteger();
+        final int workers = Math.min(asked, ForkJoinPool.getCommonPoolParallelism() + 1);
+        IntStream.range(0, workers).parallel().forEach(w -> {
+            for (int a; (a = next.getAndIncrement()) < asked;) {
+                final int item = (int) (ask[a] >>> 32);
+                final boolean reverse = tally.same[item] < tally.opposite[item];
+                placed[(int) ask[a]] = !container.holdsRunsOf(blockText(item), reverse) ? NO : reverse ? -YES : YES;
+            }
+        });
+    }
+
+    /** What the share of common k-mers says of a block; ASK_ORDER = it is for their order to decide. */
+    private static final int NO = 0, YES = 1, ASK_ORDER = 2;
+
+    /**
      * Whether a query belongs in a container that holds {@code shared} of its k-mers. They
      * must be more than chance puts there ({@link #containmentFloor}, {@link #MIN_INTACT}), and then either half of
      * the query's k-mers or half of its bases must be in the container. The second test,
@@ -2007,12 +2087,19 @@ public final class SequencesClustering {
      * the sequences, so it is asked last.
      */
     private static boolean isContained(int shared, int nQuery, int nContainer, double pow4k, BooleanSupplier inRuns) {
+        final int v = byShare(shared, nQuery, nContainer, pow4k);
+        return v == YES || (v == ASK_ORDER && inRuns.getAsBoolean());
+    }
+
+    private static int byShare(int shared, int nQuery, int nContainer, double pow4k) {
         if (shared < MIN_SHARED_KMERS) {
-            return false;
+            return NO;
         }
         final double c = (double) shared / nQuery;
-        return c > containmentFloor(nQuery, nContainer, pow4k)
-                && (c >= MIN_CONTAINMENT || (c - nContainer / pow4k >= MIN_INTACT && inRuns.getAsBoolean()));
+        if (c <= containmentFloor(nQuery, nContainer, pow4k)) {
+            return NO;
+        }
+        return (c >= MIN_CONTAINMENT) ? YES : (c - nContainer / pow4k >= MIN_INTACT) ? ASK_ORDER : NO;
     }
 
     /** A sequence that others are tested against; its k-mer places are built when first asked for. */
@@ -2036,7 +2123,8 @@ public final class SequencesClustering {
 
         /** Whether at least MIN_CONTAINMENT of the query, or of its reverse complement, lies in shared runs. */
         boolean holdsRunsOf(String query, boolean reverse) {
-            return runs().covered(reverse ? Dna.ComplementDNA(query) : query) >= MIN_CONTAINMENT * query.length();
+            return runs().covers(reverse ? Dna.ComplementDNA(query) : query,
+                    (int) Math.ceil(MIN_CONTAINMENT * query.length()));
         }
     }
 

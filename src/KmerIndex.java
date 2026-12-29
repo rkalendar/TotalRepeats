@@ -40,7 +40,8 @@ final class KmerIndex {
      * @param minHolders k-mers held fewer times than this are left out of the index
      * @param total      upper bound on the number of k-mers of all items together
      * @param kmers      the distinct k-mers of an item, 2 bits per base (a=0, c=1, g=2,
-     *                   t=3); called twice per item, from several threads
+     *                   t=3), in any order that is the same each time; called twice
+     *                   per item, from several threads
      * @return the index, or null when a k-mer, an item number and a strand do not fit in
      *         one word, or the index would not fit in one array
      */
@@ -63,6 +64,7 @@ final class KmerIndex {
         if (minHolders > 1) {
             words.dropSmallGroups(itemBits, minHolders);
         }
+        words.divide(itemBits);
         return new KmerIndex(k, itemBits, size, words);
     }
 
@@ -190,6 +192,8 @@ final class KmerIndex {
         private final int[] start;             // start[p] .. end[p] hold partition p, sorted
         private final int[] end;
         private final int shift;
+        private int[] fine;                    // first word of every range of equal top bits, see divide
+        private int fineShift;
 
         private Partitions(long[] data, int[] start, int shift) {
             this.data = data;
@@ -270,10 +274,36 @@ final class KmerIndex {
             });
         }
 
+        /**
+         * Prepares {@link #lowerBound}: notes where the words of finer ranges start, eight words
+         * to a range on average, so that a search ends within one or two cache lines.
+         *
+         * @param lowBits bits of a word that a search does not depend on
+         */
+        private void divide(int lowBits) {
+            long words = 0;
+            for (int p = 0; p < end.length; p++) {
+                words += end[p] - start[p];
+            }
+            final int parts = Integer.numberOfTrailingZeros(end.length);
+            final int more = Math.max(0, Math.min(shift - lowBits, 61 - Long.numberOfLeadingZeros(words + 1) - parts));
+            fineShift = shift - more;
+            fine = new int[end.length << more];
+            IntStream.range(0, end.length).parallel().forEach(p -> {
+                int at = start[p];
+                for (int r = p << more; r < (p + 1) << more; r++) {
+                    while (at < end[p] && data[at] >>> fineShift < r) {
+                        at++;
+                    }
+                    fine[r] = at;
+                }
+            });
+        }
+
         /** Position of the first word not below {@code word} in its partition, or -1. */
         private int lowerBound(long word) {
-            final int p = (int) (word >>> shift);
-            int lo = start[p], hi = end[p];
+            final int p = (int) (word >>> shift), r = (int) (word >>> fineShift);
+            int lo = fine[r], hi = (r + 1 < fine.length && (r + 1) >>> (shift - fineShift) == p) ? fine[r + 1] : end[p];
             while (lo < hi) {
                 final int mid = (lo + hi) >>> 1;
                 if (data[mid] < word) {

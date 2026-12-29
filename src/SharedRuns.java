@@ -20,71 +20,140 @@ final class SharedRuns {
     private static final int MAX_PLACES = 64;
 
     private final int k;
-    private final long[] code;             // the k-mer starting at each container position, -1 = none
-    private final int[] head;              // first place + 1 of the k-mers of a hash slot, 0 = none
-    private final int[] next;              // next place + 1 in the same slot
     private final int shift;
+    private final int[] head;              // first k-mer + 1 of a hash slot, 0 = none
+    private final int[] next;              // next k-mer + 1 in the same slot
+    private final long[] kmer;             // the distinct k-mers, numbered as they first occur
+    private final int[] from;              // from[n] .. from[n + 1] of place belong to k-mer n
+    private final int[] place;             // its first MAX_PLACES places in the container
+    private final int length;              // k-mer positions of the container
 
     SharedRuns(String container, int k) {
         this.k = k;
-        this.code = codes(container, k);
-        final int bits = Math.max(4, Math.min(30, 33 - Integer.numberOfLeadingZeros(code.length)));
+        final long[] code = codes(container, k);
+        this.length = code.length;
+        final int bits = Math.max(4, Math.min(30, 33 - Integer.numberOfLeadingZeros(length)));
         this.shift = 64 - bits;
         this.head = new int[1 << bits];
-        this.next = new int[code.length];
-        for (int p = code.length - 1; p >= 0; p--) {
-            if (code[p] >= 0) {
-                final int slot = slot(code[p]);
-                next[p] = head[slot];
-                head[slot] = p + 1;
+
+        // Number the k-mers and count their places. A tandem array holds the same k-mers
+        // thousands of times; the places that are never looked at are not kept.
+        final int[] number = new int[length];
+        final int[] first = new int[length], chain = new int[length], count = new int[length];
+        int kmers = 0, places = 0;
+        for (int p = 0; p < length; p++) {
+            number[p] = -1;
+            if (code[p] < 0) {
+                continue;
+            }
+            final int slot = slot(code[p]);
+            int n = head[slot] - 1;
+            while (n >= 0 && code[first[n]] != code[p]) {
+                n = chain[n] - 1;
+            }
+            if (n < 0) {
+                n = kmers++;
+                first[n] = p;
+                chain[n] = head[slot];
+                head[slot] = n + 1;
+            }
+            if (count[n] < MAX_PLACES) {
+                count[n]++;
+                places++;
+                number[p] = n;
+            }
+        }
+        this.next = Arrays.copyOf(chain, kmers);
+        this.kmer = new long[kmers];
+        this.from = new int[kmers + 1];
+        for (int n = 0; n < kmers; n++) {
+            kmer[n] = code[first[n]];
+            from[n + 1] = from[n] + count[n];
+        }
+        this.place = new int[places];
+        final int[] at = Arrays.copyOf(from, kmers);
+        for (int p = 0; p < length; p++) {
+            if (number[p] >= 0) {
+                place[at[number[p]]++] = p;
             }
         }
     }
 
-    private int slot(long kmer) {
-        return (int) (kmer * 0x9E3779B97F4A7C15L >>> shift);
+    private int slot(long code) {
+        return (int) (code * 0x9E3779B97F4A7C15L >>> shift);
     }
 
     /** Bases of {@code query}, given in the orientation of the container, that lie in shared runs. */
     int covered(String query) {
+        return covered(query, Integer.MAX_VALUE, false);
+    }
+
+    /** Whether at least {@code bases} of the query lie in shared runs; stops as soon as that is certain. */
+    boolean covers(String query, int bases) {
+        return covered(query, bases, true) >= bases;
+    }
+
+    /**
+     * @param decide stop once {@code enough} bases are covered, or can no longer be. The bases
+     *               counted by then are at least, or fewer than, {@code enough} as well.
+     */
+    private int covered(String query, int enough, boolean decide) {
         final long[] q = codes(query, k);
-        final int[] edge = new int[query.length() + 1];          // +1 where a stretch starts, -1 after its end
-        final Diagonals diagonals = Diagonals.get(code.length + q.length);
-        final int[] last = diagonals.last, first = diagonals.first;
+        final int reach = MAX_GAP + k / 2;                       // a stretch starts at most this far back
+        final Diagonals diagonals = Diagonals.get(length + q.length);
+        final int[] runs = diagonals.runs;
         final int zero = diagonals.advance(q.length + MAX_GAP + 1);
+        int[] start = new int[16], end = new int[16];            // the covered stretches, apart from each other
+        int stretches = 0, covered = 0;
         for (int i = 0; i < q.length; i++) {
+            if (decide && (covered >= enough || covered + query.length() - Math.max(0, i - reach) < enough)) {
+                break;
+            }
             if (q[i] < 0) {
                 continue;
             }
-            int places = 0;
-            for (int p = head[slot(q[i])] - 1; p >= 0 && places < MAX_PLACES; p = next[p] - 1) {
-                if (code[p] != q[i]) {
-                    continue;
-                }
-                places++;
-                final int d = p - i + q.length;
-                final int before = last[d] - zero;               // the k-mer before this one on the diagonal
-                last[d] = zero + i;
+            int n = head[slot(q[i])] - 1;
+            while (n >= 0 && kmer[n] != q[i]) {
+                n = next[n] - 1;
+            }
+            if (n < 0) {
+                continue;
+            }
+            int left = i + k;                                    // where the stretch that ends here starts
+            for (int t = from[n]; t < from[n + 1]; t++) {
+                final int d = 2 * (place[t] - i + q.length);
+                final int before = runs[d] - zero;               // the k-mer before this one on the diagonal
+                runs[d] = zero + i;
                 if (before < 0 || i - before > MAX_GAP) {
-                    first[d] = i;
-                } else if (i - first[d] >= k / 2) {              // a lone k-mer may be chance
-                    edge[before - first[d] >= k / 2 ? before : first[d]]++;
-                    edge[i + k]--;
+                    runs[d + 1] = i;
+                } else if (i - runs[d + 1] >= k / 2) {           // a lone k-mer may be chance
+                    left = Math.min(left, before - runs[d + 1] >= k / 2 ? before : runs[d + 1]);
                 }
             }
-        }
-        int depth = 0, covered = 0;
-        for (int i = 0; i < query.length(); i++) {
-            depth += edge[i];
-            covered += (depth > 0) ? 1 : 0;
+            if (left < i + k) {
+                covered += i + k - left;
+                while (stretches > 0 && end[stretches - 1] >= left) {
+                    stretches--;
+                    covered -= end[stretches] - Math.max(left, start[stretches]);
+                    if (start[stretches] < left) {
+                        left = start[stretches];
+                    }
+                }
+                if (stretches == start.length) {
+                    start = Arrays.copyOf(start, 2 * stretches);
+                    end = Arrays.copyOf(end, 2 * stretches);
+                }
+                start[stretches] = left;
+                end[stretches++] = i + k;
+            }
         }
         return covered;
     }
 
     /**
-     * The last shared k-mer and the start of the current run on every diagonal. A tandem
-     * array shares k-mers with another one on very many diagonals, so the k-mers are not
-     * collected and sorted, and the table is not cleared between queries: each query counts
+     * The last shared k-mer and the start of the current run on every diagonal, side by side.
+     * A tandem array shares k-mers with another one on very many diagonals, so the k-mers are
+     * not collected and sorted, and the table is not cleared between queries: each query counts
      * its positions from a number above all that were stored before.
      */
     private static final class Diagonals {
@@ -93,18 +162,17 @@ final class SharedRuns {
         private static final int KEPT = 1 << 21;
         private static final ThreadLocal<Diagonals> OWN = ThreadLocal.withInitial(() -> new Diagonals(1 << 12));
 
-        final int[] last, first;
+        final int[] runs;
         private int free = 1;
 
         private Diagonals(int n) {
-            last = new int[n];
-            first = new int[n];
+            runs = new int[Math.multiplyExact(2, n)];
         }
 
         static Diagonals get(int n) {
             Diagonals own = OWN.get();
-            if (own.last.length < n) {
-                own = new Diagonals((n <= KEPT) ? Math.min(KEPT, Math.max(n, 2 * own.last.length)) : n);
+            if (own.runs.length / 2 < n) {
+                own = new Diagonals((n <= KEPT) ? Math.min(KEPT, Math.max(n, own.runs.length)) : n);
                 if (n <= KEPT) {
                     OWN.set(own);
                 }
@@ -115,12 +183,12 @@ final class SharedRuns {
         /** Reserves the next {@code n} numbers and returns the first of them. */
         int advance(int n) {
             if (free > Integer.MAX_VALUE - n) {
-                Arrays.fill(last, 0);
+                Arrays.fill(runs, 0);
                 free = 1;
             }
-            final int from = free;
+            final int at = free;
             free += n;
-            return from;
+            return at;
         }
     }
 
