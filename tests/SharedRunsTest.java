@@ -44,6 +44,62 @@ final class SharedRunsTest {
         String tandem = unit.substring(0, 170).repeat(60);
         TestRunner.eq("a tandem array covers its own repeats", 1700,
                 new SharedRuns(tandem, K).covered(tandem.substring(500, 2200)));
+
+        // Against the plain definition, on random, diverged and tandem text, one instance after another.
+        int differ = 0, covered = 0;
+        for (int t = 0; t < 300; t++) {
+            String base = dna(rnd, 40 + rnd.nextInt(400));
+            String container = (t % 3 == 0) ? mutate(rnd, base.substring(0, 40).repeat(1 + rnd.nextInt(30)), 0.1, 0.01)
+                    : dna(rnd, rnd.nextInt(200)) + base + dna(rnd, rnd.nextInt(200)) + base;
+            String query = mutate(rnd, (t % 3 == 0) ? base.substring(0, 40).repeat(1 + rnd.nextInt(20)) : base, 0.15, 0.01);
+            int want = plain(container, query);
+            differ += (new SharedRuns(container, K).covered(query) == want) ? 0 : 1;
+            covered += (want > 0) ? 1 : 0;
+        }
+        TestRunner.eq("the runs are those of the plain definition", 0, differ);
+        TestRunner.ok("the fixture has shared runs", covered > 150);
+
+        // Regression: all pairs of k-mers of two tandem arrays were collected and sorted.
+        String a = mutate(rnd, unit.substring(0, 180).repeat(600), 0.15, 0), b = mutate(rnd, unit.substring(0, 180).repeat(600), 0.15, 0);
+        SharedRuns array = new SharedRuns(a, K);
+        long start = System.nanoTime();
+        int whole = 0;
+        for (int i = 0; i < 5; i++) {
+            whole = array.covered(b);
+        }
+        double seconds = (System.nanoTime() - start) / 1e9;
+        TestRunner.ok("two diverged tandem arrays cover each other: " + whole, whole > 100000);
+        TestRunner.ok("long tandem arrays are compared quickly: " + seconds + " s", seconds < 5);
+    }
+
+    /** The definition of {@link SharedRuns#covered}, diagonal by diagonal. */
+    private static int plain(String container, String query) {
+        boolean[] in = new boolean[query.length()];
+        for (int d = -query.length(); d < container.length(); d++) {
+            int first = -1, last = -1;
+            for (int i = Math.max(0, -d); i + K <= query.length() + 1; i++) {
+                boolean end = i + K > query.length() || i + d + K > container.length();
+                if (!end && !container.startsWith(query.substring(i, i + K), i + d)) {
+                    continue;
+                }
+                if (first >= 0 && (end || i - last > SharedRuns.MAX_GAP)) {
+                    for (int p = first; last - first >= K / 2 && p < last + K; p++) {
+                        in[p] = true;
+                    }
+                    first = -1;
+                }
+                if (end) {
+                    break;
+                }
+                first = (first < 0) ? i : first;
+                last = i;
+            }
+        }
+        int n = 0;
+        for (boolean x : in) {
+            n += x ? 1 : 0;
+        }
+        return n;
     }
 
     /** Substitutions and insertions / deletions of 1 to 5 bases, at the given rates per base. */
