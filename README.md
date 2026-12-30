@@ -91,7 +91,7 @@ In addition, the `-homology` mode inverts the search to report **unique (single-
 | 🔎 **Unique sequence** | `-homology` masks all homologous sequence within and between genomes and keeps what is single-copy; `-extunique` extracts those regions |
 | 📊 **Vector and raster visualization** | PNG and SVG repeat landscapes, annotated maps, and comparative views, with adjustable dimensions (`image=`, `imgx=`) |
 | ⚡ **Deterministic multithreading** | Clustering and annotation run on all cores by default (`-normal` forces one thread) and give **identical, reproducible** output on every run, whatever the thread count |
-| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (531 checks) needs only a JDK |
+| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (539 checks) needs only a JDK |
 | 🏷️ **Provenance** | The release identifier is printed by `-version`, at the start of every run and in the header of every annotation table |
 
 ---
@@ -205,7 +205,7 @@ The script compiles `src/` together with `tests/` and runs `TestRunner`, which p
 each check and exits non-zero if any fails, so it can gate a build or a CI job:
 
 ```
-PASSED  531 checks in 13 s
+PASSED  539 checks in 13 s
 ```
 
 | Suite | Checks | Covers |
@@ -220,11 +220,11 @@ PASSED  531 checks in 13 s
 | `MaskWriterTest` | 2 | the mask files of the combined runs against a plain definition of the format, at lengths around a line and around the write buffer |
 | `MaskingSequenceTest` | 7 | exact block ends, also at the end of a sequence, the effect of `gap=`, and agreement with a plain count of both strands for k = 9–21 |
 | `MaskingPairwiseAlignmentSequenceTest` | 19 | the `-amask` masker: exact block ends, inverted and diverged copies in full, extension to both sides, `gap=`, STR exclusion, gap counts, comparison between sequences |
-| `KmerIndexTest` | 22 | the k-mer index of `-contain` against plain set intersections, in both orientations, also with unevenly spread k-mers; distinct k-mers without sorting; blocks that leave the index, the parts of a block, counts above 16 bits |
+| `KmerIndexTest` | 27 | the k-mer index of `-contain` against plain set intersections, in both orientations, also with unevenly spread k-mers; distinct k-mers without sorting; blocks that leave the index, the parts of a block, counts above 16 bits, counting in stretches |
 | `SharedRunsTest` | 22 | the part of a copy that `-contain` finds in the order of the seed: exact, diverged, with insertions and deletions, partial, unrelated; agreement with the plain definition, also when the search stops early, on both strands of a part of a text; the parts of a block exclude nothing that is covered; speed on tandem arrays and with a long seed |
-| `SequencesClusteringTest` | 24 | the shared-k-mer screen of the chance floor, the candidate scan with early rejection and `-contain` through its index, each against its plain definition; `-contain` and the default on diverged copies in both orientations, on all threads and on one; the table of the families |
+| `SequencesClusteringTest` | 26 | the shared-k-mer screen of the chance floor, the candidate scan with early rejection and `-contain` through its index, each against its plain definition; `-contain` and the default on diverged copies in both orientations, on all threads and on one; more blocks than are counted at a time; the table of the families |
 | `PangenomeAnalysisTest` | 111 | core / accessory / unique and tier classification, exact rarefaction checked against brute-force enumeration of genome subsets, Heaps' law on open and closed pangenomes, Jaccard / Bray–Curtis, UPGMA on a hand-solved matrix, presence patterns, copy-number statistics, record-to-file grouping, genomic fluidity and Chao2, bootstrap support against an exact probability and on tied trees, the fast distance, tree and number-formatting code against plain implementations |
-| `PngWriterTest` | 28 | figures read back pixel by pixel at every colour depth, the compressed data and its checksum, colours announced or not, recorded resolution |
+| `PngWriterTest` | 29 | figures read back pixel by pixel at every colour depth, the compressed data and its checksum, colours announced or not, recorded resolution, the first use of a font by several threads |
 | `FamilyAlignerTest` | 18 | optimal scores checked against brute-force Smith–Waterman, the anchored route, rejection of unrelated sequence, stacking, consensus, coordinates on both strands |
 | `CliTest` | 102 | lenient integer parsing, token-based option parsing, `-pangroup=`, the directory output filter, per-record outputs of a multi-FASTA (including too-short and empty records), `-seqshow` sequences, `-extract` file naming, `-msa` outputs, file names and masking times in combined runs, `-amask`, `-readmask` and `-readgff` against the original run, best library match, exit status |
 
@@ -313,7 +313,7 @@ When working with large genomes, allocate additional heap memory using JVM flags
 | `-vector` | The default measure: the k-mers that blocks share and their order. Groups size-disparate homologous blocks (a short element within a longer one), diverged copies and reverse-complement copies. Builds a k-mer index costing ~4 bytes per distinct k-mer per block; above 2.1 billion k-mers the 4-mer composition is compared instead. See [Clustering measures](#clustering-measures) | Default measure |
 | `-contain` | The same measure and the same families, but by k-mers whatever their number, which is slow above 2.1 billion. No effect in `-homology`. See [Clustering measures](#clustering-measures) | Not selected |
 | `-help` | Show the usage guide and exit (aliases: `--help`, `-h`, `-?`, `/?`, `/h`, `/help`, and others — see [Basic Syntax](#basic-syntax)) | — |
-| `-version` | Print the release identifier (e.g. `TotalRepeats 4.8.1`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
+| `-version` | Print the release identifier (e.g. `TotalRepeats 4.8.2`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
 
 `-vector` and `-contain` are mutually exclusive; if both are supplied, `-contain` takes precedence. The leading dash is optional and names are case-insensitive: `-kmer=19`, `kmer=19` and `--KMER=19` are equivalent.
 
@@ -454,7 +454,7 @@ Up to release 4.5.0 composition did all the work under `-vector`. Containment pu
 
 Blocks are those that are not STRs. "Confirmed" is the share of seed–member pairs, all or a random 300, in which a local alignment covers at least half of the member.
 
-> **Which release was measured.** All figures between here and the Benchmark, and the table above are those of release 4.6.0; later releases give the same families. The times under [Measured runtimes](#measured-runtimes) are those of releases 4.8.0 and 4.8.1. The rest of the [Benchmark](#benchmark-sensitivity-and-speed-on-simulated-genomes) was measured with release 4.4.0, except the scores of `-contain`, which are those of release 4.5.0.
+> **Which release was measured.** All figures between here and the Benchmark, and the table above are those of release 4.6.0; later releases give the same families. The times under [Measured runtimes](#measured-runtimes) are those of releases 4.8.1 and 4.8.2. The rest of the [Benchmark](#benchmark-sensitivity-and-speed-on-simulated-genomes) was measured with release 4.4.0, except the scores of `-contain`, which are those of release 4.5.0.
 
 **Validation against alignment.** Grouping more blocks is not by itself a measure of quality — a loose threshold inflates it with noise — so the families were checked against evidence independent of both measures. The first is whether a member shares an exact 25-mer with the seed of its family (the probability that a given 25-mer matches at a given position under a uniform base model is 4⁻²⁵). The second is Smith–Waterman local alignment (match +2, mismatch −3, a gap of *n* bases −(5 + 2*n*), both orientations): a pair is confirmed when it scores at least twice as high as the best of five shuffled copies of the seed. Both measures were given the same blocks, those that are not STRs, found with default parameters (`kmer=19`, `sln=80`):
 
@@ -565,27 +565,27 @@ The precision of `-contain` needs a word. Its lower values do not come from mixi
 
 End-to-end wall-clock times of complete default runs — STR detection, k-mer masking, clustering, the annotation table and the PNG and SVG figures — on a 4-core laptop (Intel Core i7-7700HQ, 2.8 GHz, a 2017 CPU; JDK 26; `-Xmx1500m`; median of five runs, both releases in turn, JVM start-up included). The last column isolates detection and masking with `-maskonly`. Blocks and families are counted from the annotation table (`STR` and `UCRP` rows included in the block count; families are `ClusterID` ≥ 3):
 
-| Input | Sequence | Repeat coverage | Blocks / families | Complete run, 4.8.0 | Complete run, 4.8.1 | `-maskonly`, 4.8.0 → 4.8.1 |
+| Input | Sequence | Repeat coverage | Blocks / families | Complete run, 4.8.1 | Complete run, 4.8.2 | `-maskonly`, 4.8.1 → 4.8.2 |
 |---|---|---|---|---|---|---|
-| *Bodo saltans* virus NG1 (`MF782455`) | 1.39 Mb | 23.4 % | 1551 / 56 | 1.4 s | 1.3 s | — |
-| *Shigella flexneri* STLE1 chromosome (`CP058826`) | 4.51 Mb | 4.2 % | 328 / 52 | 1.6 s | 1.4 s | — |
-| *Pyricularia oryzae* 70-15 chromosome 3 (`NC_017849`, `ch3_MG8`) | 6.61 Mb | 12.4 % | 1978 / 64 | 1.9 s | 1.8 s | 1.1 → 1.1 s |
-| *Nomada hirtipes* chromosome 10 (`OX637925`) | 15.36 Mb | 60.7 % | 6243 / 683 | 4.8 s | 3.6 s | 1.6 → 1.6 s |
-| 16 plastid genomes, `-collate` (per-file masking, joint clustering, pangenome report) | 2.64 Mb in total | — | 1078 / 26 | 2.1 s | 1.9 s | — |
-| 16 plastid genomes, `-joint` (one shared k-mer table over all files) | 2.64 Mb in total | — | 2327 / 104 | 3.2 s | 2.3 s | — |
+| *Bodo saltans* virus NG1 (`MF782455`) | 1.39 Mb | 23.4 % | 1551 / 56 | 1.3 s | 1.2 s | — |
+| *Shigella flexneri* STLE1 chromosome (`CP058826`) | 4.51 Mb | 4.2 % | 328 / 52 | 1.4 s | 1.4 s | — |
+| *Pyricularia oryzae* 70-15 chromosome 3 (`NC_017849`, `ch3_MG8`) | 6.61 Mb | 12.4 % | 1978 / 64 | 1.8 s | 1.8 s | 1.1 → 1.1 s |
+| *Nomada hirtipes* chromosome 10 (`OX637925`) | 15.36 Mb | 60.7 % | 6243 / 683 | 3.8 s | 3.7 s | 1.6 → 1.6 s |
+| 16 plastid genomes, `-collate` (per-file masking, joint clustering, pangenome report) | 2.64 Mb in total | — | 1078 / 26 | 1.9 s | 1.9 s | — |
+| 16 plastid genomes, `-joint` (one shared k-mer table over all files) | 2.64 Mb in total | — | 2327 / 104 | 2.3 s | 2.2 s | — |
 
 Detection and masking take about two seconds for the 15 Mb chromosome; the rest of a run is clustering, whose cost grows with the number of repeat blocks rather than with sequence length (the repeat-rich insect chromosome yields 6200 blocks), plus figure rendering. `-joint` reports many more blocks than `-collate` on the same plastid set because a sequence present once in each genome is a repeat across the set, which is exactly what that mode is for. All runs completed within a 1.5 GB heap.
 
-Release 4.8.1 gains most on long sequences: it draws a figure on all cores, and with `-joint` it writes the masks faster. These are complete runs on human chromosomes (GRCh38), one of each (of the longest with 4.8.0, the faster of two), with `-Xmx3500m` for the single chromosome and `-Xmx5g` for `-joint`; memory is the most that was in use after a garbage collection:
+Release 4.8.2 gains on inputs with hundreds of thousands of repeat blocks: it counts their shared k-mers in portions that fit in the processor cache. These are complete runs on human chromosomes (GRCh38), the faster of two with each release, with `-Xmx3500m` for the single chromosome and `-Xmx5g` for `-joint`; memory is the most that was in use after a garbage collection:
 
-| Input | Sequence | Repeat blocks | Time, 4.8.0 → 4.8.1 | Memory, 4.8.0 → 4.8.1 |
+| Input | Sequence | Repeat blocks | Time, 4.8.1 → 4.8.2 | Memory, 4.8.1 → 4.8.2 |
 |---|---|---|---|---|
-| Chromosome 3 | 198 Mb | 211,000 | 27 → 22 s | 1.0 → 1.0 GB |
-| Chromosomes 19, 20 and 22, `-joint` | 174 Mb | 139,000 | 45 → 20 s | 1.5 → 1.4 GB |
-| Chromosomes 17–22, `-joint` | 384 Mb | 295,000 | 108 → 52 s | 1.9 → 1.9 GB |
-| Chromosomes 13–22, `-joint` | 798 Mb | 960,000 | 325 → 204 s | 2.6 → 2.6 GB |
+| Chromosome 3 | 198 Mb | 211,000 | 22 → 22 s | 1.0 → 1.0 GB |
+| Chromosomes 19, 20 and 22, `-joint` | 174 Mb | 139,000 | 20 → 19 s | 1.4 → 1.4 GB |
+| Chromosomes 17–22, `-joint` | 384 Mb | 295,000 | 52 → 48 s | 1.9 → 1.9 GB |
+| Chromosomes 13–22, `-joint` | 798 Mb | 960,000 | 204 → 143 s | 2.6 → 2.6 GB |
 
-The three `-joint` runs also completed with `-Xmx650m`, `-Xmx1150m` and `-Xmx2300m`, the last in 250 s.
+The three `-joint` runs also completed with `-Xmx650m`, `-Xmx1150m` and `-Xmx2300m`, the last in 153 s.
 
 #### Choosing a measure
 
@@ -1024,6 +1024,11 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 ## Release notes
 
+**4.8.2** — Corrects the labels of PNG figures; large `-joint` runs are faster. The tables and masks are those of 4.8.1.
+
+- *Labels of the figures.* Release 4.8.1 now and then drew some labels of a PNG figure as empty boxes, because several threads were the first to use the font at the same time. The tables, masks and SVG figures were not affected. A damaged figure can be drawn again from its table with `-readgff`.
+- *Clustering.* The shared k-mers of the blocks are counted in portions that fit in the processor cache. `-joint` on human chromosomes 13–22 (798 Mb) takes 143 s instead of 204 s. Small inputs take as long as before.
+
 **4.8.1** — Runs with `-joint` on human chromosomes are 1.6 to 2.3 times faster, and figures are drawn on all processor cores. The results are those of 4.8.0.
 
 - *Masks of `-joint`* are written in large pieces instead of line by line. On human chromosomes 19, 20 and 22 (174 Mb) that takes 0.5 s instead of 21 s, and the complete run 20 s instead of 45 s.
@@ -1128,13 +1133,13 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 If you use TotalRepeats in your research, please cite the software release you used. The release identifier is printed by `-version` and written into the header of every annotation table, so the version behind any result can always be recovered from the output itself. Machine-readable metadata are in [`CITATION.cff`](CITATION.cff) and [`.zenodo.json`](.zenodo.json).
 
-> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.8.1) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
+> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.8.2) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
 
 ```bibtex
 @software{Kalendar_TotalRepeats_2026,
   author  = {Kalendar, Ruslan},
   title   = {{TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families}},
-  version = {4.8.1},
+  version = {4.8.2},
   year    = {2026},
   url     = {https://github.com/rkalendar/TotalRepeats},
   doi     = {10.5281/zenodo.23729460},
