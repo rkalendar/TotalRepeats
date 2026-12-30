@@ -5,6 +5,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
 
 /**
  * Writes the soft-masked FASTA files, in which repeat and short-tandem-repeat
@@ -43,7 +44,7 @@ final class MaskWriter {
         try (FileWriter fileWriter = new FileWriter(maskedfile)) {
             System.out.println("Saving masked file: " + maskedfile);
 
-            byte[] c = seq[n].toUpperCase().getBytes();
+            byte[] c = seq[n].toUpperCase(Locale.ROOT).getBytes();
 // UPPER letter to lower for repeats            
             for (int j = 0; j < m.length; j += 2) {
                 for (int i = m[j]; i < m[j] + m[j + 1]; i++) {
@@ -61,7 +62,7 @@ final class MaskWriter {
                 }
             }
 
-            fileWriter.write(">" + sname[n] + " TotalRepeats: Sequence coverage by repeats = " + String.format("%.2f", repeatslen) + "%\n");
+            fileWriter.write(">" + sname[n] + " TotalRepeats: Sequence coverage by repeats = " + String.format(Locale.ROOT, "%.2f", repeatslen) + "%\n");
 //            fileWriter.write(new String(c));                   
             String seqStr = new String(c);
             for (int i = 0; i < seqStr.length(); i += 70) {
@@ -73,6 +74,11 @@ final class MaskWriter {
         }
     }
     void writeMaskTo(String maskedfile, int n, int[] m, int[] ssr) throws IOException {
+        writeMaskTo(maskedfile, n, m, ssr, "Sequence coverage by repeats");
+    }
+
+    /** @param covered what the percentage in the FASTA header is the share of */
+    void writeMaskTo(String maskedfile, int n, int[] m, int[] ssr, String covered) throws IOException {
         if (maskedfile.length() == 0) {
             maskedfile = filePath + ".msk";
         } else {
@@ -81,7 +87,7 @@ final class MaskWriter {
         try (FileWriter fileWriter = new FileWriter(maskedfile)) {
             System.out.println("Saving masked file: " + maskedfile);
 
-            byte[] c = seq[n].toUpperCase().getBytes();
+            byte[] c = seq[n].toUpperCase(Locale.ROOT).getBytes();
 // UPPER letter to lower for repeats            
             for (int j = 0; j < m.length; j += 2) {
                 for (int i = m[j]; i < m[j] + m[j + 1]; i++) {
@@ -99,7 +105,7 @@ final class MaskWriter {
                 }
             }
 
-            fileWriter.write(">" + sname[n] + " TotalRepeats: Sequence coverage by repeats = " + String.format("%.2f", repeatslen) + "%\n");
+            fileWriter.write(">" + sname[n] + " TotalRepeats: " + covered + " = " + String.format(Locale.ROOT, "%.2f", repeatslen) + "%\n");
 //            fileWriter.write(new String(c));                   
             String seqStr = new String(c);
             for (int i = 0; i < seqStr.length(); i += 70) {

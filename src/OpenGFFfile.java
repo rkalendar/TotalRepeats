@@ -1,6 +1,6 @@
 import java.io.BufferedReader;
 import java.io.IOException;
-import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
@@ -31,7 +31,7 @@ public class OpenGFFfile {
         TreeMap<Integer, List<Integer>> buckets = new TreeMap<>();
         long length = -1;
         long lastStop = 0;
-        try (BufferedReader br = Files.newBufferedReader(Paths.get(gfffile))) {
+        try (BufferedReader br = InputFile.reader(Paths.get(gfffile), StandardCharsets.UTF_8.newDecoder())) {
             String line;
             name = "";
             while ((line = br.readLine()) != null) {

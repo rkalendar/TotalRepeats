@@ -1,6 +1,5 @@
 import java.io.*;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.text.NumberFormat;
 import java.util.Locale;
@@ -44,7 +43,7 @@ public class FileMasksComparator {
         long len1 = 0;
         long len2 = 0;
 
-        try (BufferedReader br1 = Files.newBufferedReader(p1, StandardCharsets.US_ASCII); BufferedReader br2 = Files.newBufferedReader(p2, StandardCharsets.US_ASCII)) {
+        try (BufferedReader br1 = InputFile.reader(p1, StandardCharsets.US_ASCII.newDecoder()); BufferedReader br2 = InputFile.reader(p2, StandardCharsets.US_ASCII.newDecoder())) {
             FastaLetterIterator it1 = new FastaLetterIterator(br1);
             FastaLetterIterator it2 = new FastaLetterIterator(br2);
             name1 = it1.headerName();

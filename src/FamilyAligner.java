@@ -72,10 +72,17 @@ final class FamilyAligner {
 
     private final byte[] seed;
     private final double[] seedFreq;
+    private final long exactCells;
     private volatile long[] index;      // sorted (k-mer << 32 | position), built on first use
 
     FamilyAligner(byte[] seedCodes) {
+        this(seedCodes, EXACT_CELLS);
+    }
+
+    /** @param exactCells largest comparison that goes the exact route without trying the anchored one */
+    FamilyAligner(byte[] seedCodes, long exactCells) {
         this.seed = seedCodes;
+        this.exactCells = exactCells;
         this.seedFreq = frequencies(seedCodes);
     }
 
@@ -110,7 +117,7 @@ final class FamilyAligner {
         }
         int minScore = minimalScore(copy);
         long cells = (long) copy.length * seed.length;
-        if (cells <= EXACT_CELLS) {
+        if (cells <= exactCells) {
             return alignExact(copy, minScore);
         }
         Alignment a = alignAnchored(copy);

@@ -15,6 +15,7 @@ public class MaskResult {
         return gapslen;
     }
 
+    /** The length of the blocks read, without the STRs beside them: what the maskers call the repeat length. */
     public int getRepeatsLen() {
         return repeatslen;
     }
@@ -41,9 +42,6 @@ public class MaskResult {
                 gapslen++;
             }
             seqIdx++;
-            if (isLower) {
-                repeatslen++;
-            }
             if (isLower && ssrmsk[seqIdx] == 0) {
                 if (runStart < 0) {
                     runStart = seqIdx;
@@ -57,16 +55,11 @@ public class MaskResult {
             addRun(runs, runStart, seqIdx, gap);
         }
 
-        int[] out = new int[runs.size() * 2];
-        int w = 0;
-        for (int[] run : runs) {
-            int len = run[1] - run[0] + 1;
-            if (len >= minLenSeq) {
-                out[w++] = run[0];
-                out[w++] = len;
-            }
+        int[] out = blocks(runs, minLenSeq);
+        for (int j = 1; j < out.length; j += 2) {
+            repeatslen += out[j];
         }
-        return Arrays.copyOf(out, w);
+        return out;
     }
 
     private static void addRun(List<int[]> runs, int start, int end, int gap) {
@@ -78,88 +71,48 @@ public class MaskResult {
         }
     }
 
+    /**
+     * The unmasked (upper-case) stretches of a soft-masked sequence as [start, length, ...].
+     * Gaps (N) are unknown sequence and end a stretch like masked bases do; stretches
+     * separated by at most {@code gap} bases of either kind are merged.
+     */
     public int[] ReadUpperMask(String seq, int gap, int minLenSeq) {
-        byte[] b = seq.getBytes(StandardCharsets.US_ASCII);
-        int n = b.length;
+        List<int[]> runs = new ArrayList<>();   // {first, last}, already merged
+        int seqIdx = -1;                        // increases only when we see letters
+        int runStart = -1;                      // -1 = outside a stretch
 
-        List<Integer> runs = new ArrayList<>();
-        int seqIdx = -1;          // increases only when we see letters
-        boolean inUpper = false;
-        int runStart = -1;
-
-        for (int i = 0; i < n; i++) {
-            byte c = b[i];
-            boolean isUpper = (c >= 65 && c <= 90);   // A–Z
-            boolean isLower = (c >= 97 && c <= 122);  // a–z
-
-            if (isUpper || isLower) {
-                seqIdx++;
-                if (isUpper) { // now uppercase = repeats           
-                    if (!inUpper) {
-                        inUpper = true;
-                        runStart = seqIdx;
-                    }
-
-                } else { // lowercase
-                    if (inUpper) {
-                        if (runs.size() > 1) {
-                            int e = runs.get(runs.size() - 1);
-                            if (e + gap > seqIdx - 1) {
-                                runs.set(runs.size() - 1, seqIdx - 1);
-                            } else {
-                                runs.add(runStart);
-                                runs.add(seqIdx - 1);
-                            }
-                        } else {
-                            runs.add(runStart);
-                            runs.add(seqIdx - 1);
-                        }
-                        inUpper = false;
-                    }
+        for (byte c : seq.getBytes(StandardCharsets.US_ASCII)) {
+            boolean isUpper = (c >= 'A' && c <= 'Z');
+            if (!isUpper && !(c >= 'a' && c <= 'z')) {
+                continue;
+            }
+            seqIdx++;
+            if (isUpper && c != 'N') {
+                if (runStart < 0) {
+                    runStart = seqIdx;
                 }
+            } else if (runStart >= 0) {
+                addRun(runs, runStart, seqIdx - 1, gap);
+                runStart = -1;
             }
         }
-        if (inUpper) { // tail run
-            runs.add(runStart);
-            runs.add(seqIdx);
+        if (runStart >= 0) {
+            addRun(runs, runStart, seqIdx, gap);
         }
+        return blocks(runs, minLenSeq);
+    }
 
-        if (runs.isEmpty()) {
-            return new int[0];
-        }
-
-        // Merge runs if the gap (number of lowercase letters between them) is <= gap
-        List<Integer> merged = new ArrayList<>(runs.size());
-        int curS = runs.get(0);
-        int curE = runs.get(1);
-        for (int p = 2; p < runs.size(); p += 2) {
-            int s = runs.get(p);
-            int e = runs.get(p + 1);
-            if (curE + gap > s) {
-                curE = e;
-            } else {
-                merged.add(curS);
-                merged.add(curE);
-                curS = s;
-                curE = e;
-            }
-        }
-        merged.add(curS);
-        merged.add(curE);
-
-        // Filter by min length and emit result
-        int[] out = new int[merged.size()];
+    /** The runs of at least {@code minLenSeq} bases as [start, length, ...]. */
+    private static int[] blocks(List<int[]> runs, int minLenSeq) {
+        int[] out = new int[runs.size() * 2];
         int w = 0;
-        for (int p = 0; p < merged.size(); p += 2) {
-            int s = merged.get(p);
-            int e = merged.get(p + 1);
-            int len = 1 + e - s;
+        for (int[] run : runs) {
+            int len = run[1] - run[0] + 1;
             if (len >= minLenSeq) {
-                out[w++] = s;
+                out[w++] = run[0];
                 out[w++] = len;
             }
         }
         return Arrays.copyOf(out, w);
     }
-
 }

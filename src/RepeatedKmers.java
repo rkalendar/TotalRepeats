@@ -14,6 +14,9 @@ import java.util.stream.IntStream;
  * not depend on their number. The dealt k-mers take 8 bytes each; when they would need more
  * than a third of the heap, they are dealt in several passes over the sequences.
  *
+ * <p>When the sequences are put into groups, such as the genomes they belong to, the k-mers are
+ * those that occur in at least two groups, however often within one.
+ *
  * <p>Immutable after construction, so several threads may use one instance.
  */
 final class RepeatedKmers {
@@ -42,14 +45,22 @@ final class RepeatedKmers {
 
     /** Counts the k-mers without a gap of all sequences; none runs from one sequence into the next. */
     static RepeatedKmers of(String[] seqs, int k) {
+        return of(seqs, null, k);
+    }
+
+    /** The k-mers of at least two groups. {@code group} numbers the group of every sequence from 0; null: every occurrence counts. */
+    static RepeatedKmers of(String[] seqs, int[] group, int k) {
         final long heap = Runtime.getRuntime().maxMemory() / 3 / Long.BYTES;
-        return of(seqs, k, Math.max(1 << 20, Math.min(1 << 30, heap)));
+        return of(seqs, group, k, Math.max(1 << 20, Math.min(1 << 30, heap)));
     }
 
     /** @param perPass k-mers to be held at a time, on average; the result does not depend on it */
-    static RepeatedKmers of(String[] seqs, int k, long perPass) {
+    static RepeatedKmers of(String[] seqs, int[] group, int k, long perPass) {
         if (k < 1 || k > MAX_KMER) {
             throw new IllegalArgumentException("k-mer length must be 1 to " + MAX_KMER + ": " + k);
+        }
+        if (group != null && Arrays.stream(group).max().orElse(0) >= 1L << (62 - 2 * k)) {
+            throw new IllegalArgumentException("Too many groups for k-mers of " + k);
         }
         long bases = 0;
         final long[] start = new long[seqs.length + 1];
@@ -62,7 +73,7 @@ final class RepeatedKmers {
         final long[][] tables = new long[1 << (passBits + dealBits)][];
         long size = 0;
         for (int pass = 0; pass < 1 << passBits; pass++) {
-            size += count(seqs, start, k, pass, passBits, dealBits, tables);
+            size += count(seqs, group, start, k, pass, passBits, dealBits, tables);
         }
         return new RepeatedKmers(passBits + dealBits, tables, size);
     }
@@ -103,7 +114,7 @@ final class RepeatedKmers {
     // ---------- One pass ----------
 
     /** Deals the k-mers whose hash starts with {@code pass} and counts each part. */
-    private static long count(String[] seqs, long[] start, int k, int pass, int passBits, int dealBits, long[][] tables) {
+    private static long count(String[] seqs, int[] group, long[] start, int k, int pass, int passBits, int dealBits, long[][] tables) {
         final long bases = start[seqs.length];
         final int parts = 1 << dealBits;
         final int partBits = passBits + dealBits;
@@ -114,7 +125,7 @@ final class RepeatedKmers {
         final int[][] next = new int[tasks][parts];
         each(tasks, t -> {
             final int[] n = next[t];
-            forEachKmer(seqs, start, k, bases * t / tasks, bases * (t + 1) / tasks, code -> {
+            forEachKmer(seqs, start, k, bases * t / tasks, bases * (t + 1) / tasks, (s, code) -> {
                 final int p = part(code * GOLDEN, partBits) - first;
                 if (p >= 0 && p < parts) {
                     n[p]++;
@@ -135,10 +146,10 @@ final class RepeatedKmers {
         final long[] dealt = new long[at];
         each(tasks, t -> {
             final int[] n = next[t];
-            forEachKmer(seqs, start, k, bases * t / tasks, bases * (t + 1) / tasks, code -> {
+            forEachKmer(seqs, start, k, bases * t / tasks, bases * (t + 1) / tasks, (s, code) -> {
                 final int p = part(code * GOLDEN, partBits) - first;
                 if (p >= 0 && p < parts) {
-                    dealt[n[p]++] = code;
+                    dealt[n[p]++] = (group == null) ? code : (long) group[s] << (2 * k) | code;
                 }
             });
         });
@@ -147,7 +158,7 @@ final class RepeatedKmers {
         final AtomicInteger todo = new AtomicInteger();
         final long[] kept = new long[workers];
         each(workers, w -> {
-            final Counter counter = new Counter(partBits);
+            final Counter counter = new Counter(partBits, group == null ? 0 : 2 * k);
             for (int p; (p = todo.getAndIncrement()) < parts;) {
                 tables[first + p] = counter.repeated(dealt, from[p], from[p + 1]);
                 kept[w] += counter.repeated;
@@ -177,15 +188,19 @@ final class RepeatedKmers {
 
         private static final long[] NONE = new long[2];
 
+        private final int groupShift;       // from this bit on stands the group; 0 = no groups
+        private final long codeMask;
         private final int partBits;
         private long[] table = new long[2 * PART];
         private int repeated;
 
-        Counter(int partBits) {
+        Counter(int partBits, int groupShift) {
             this.partBits = partBits;
+            this.groupShift = groupShift;
+            this.codeMask = (groupShift == 0) ? ~TWICE : (1L << groupShift) - 1;   // a canonical code is never all ones, so +1 fits
         }
 
-        /** The hash table of the k-mers that stand at least twice in dealt[from .. to). */
+        /** The hash table of the k-mers that stand at least twice, or in two groups, in dealt[from .. to). */
         long[] repeated(long[] dealt, int from, int to) {
             Arrays.fill(table, 0);
             int distinct = 0;
@@ -193,9 +208,9 @@ final class RepeatedKmers {
             int mask = table.length - 1;
             for (int j = from; j < to; j++) {
                 final long stored = dealt[j] + 1;
-                int i = slot(dealt[j] * GOLDEN, partBits, mask);
+                int i = slot((dealt[j] & codeMask) * GOLDEN, partBits, mask);
                 long at;
-                while ((at = table[i]) != 0 && (at & ~TWICE) != stored) {
+                while ((at = table[i]) != 0 && ((at ^ stored) & codeMask) != 0) {
                     i = (i + 1) & mask;
                 }
                 if (at == 0) {
@@ -204,7 +219,7 @@ final class RepeatedKmers {
                         table = moved(table, 2 * table.length, 0);
                         mask = table.length - 1;
                     }
-                } else if ((at & TWICE) == 0) {
+                } else if ((at & TWICE) == 0 && (groupShift == 0 || at != stored)) {
                     table[i] = at | TWICE;
                     repeated++;
                 }
@@ -213,17 +228,17 @@ final class RepeatedKmers {
             return (repeated == 0) ? NONE : moved(table, 2 << (31 - Integer.numberOfLeadingZeros(repeated + repeated / 3)), TWICE);
         }
 
-        /** Copies the entries that have the bits of {@code marked}; the mark is dropped when asked for. */
+        /** Copies the entries that have the bits of {@code marked}; the mark and the group are dropped with it. */
         private long[] moved(long[] old, int length, long marked) {
             final long[] fresh = new long[length];
             final int mask = length - 1;
             for (long at : old) {
                 if (at != 0 && (at & marked) == marked) {
-                    int i = slot(((at & ~TWICE) - 1) * GOLDEN, partBits, mask);
+                    int i = slot(((at & codeMask) - 1) * GOLDEN, partBits, mask);
                     while (fresh[i] != 0) {
                         i = (i + 1) & mask;
                     }
-                    fresh[i] = at & ~marked;
+                    fresh[i] = (marked == 0) ? at : at & codeMask;
                 }
             }
             return fresh;
@@ -233,7 +248,7 @@ final class RepeatedKmers {
     // ---------- The k-mers of a stretch ----------
 
     private interface Kmers {
-        void next(long code);
+        void next(int sequence, long code);
     }
 
     /** The canonical k-mers that start at the bases from .. to of all sequences in turn. */
@@ -247,9 +262,9 @@ final class RepeatedKmers {
             final Roller roller = new Roller(k);
             for (int i = begin; i < end; i++) {
                 if (roller.add(seqs[s].charAt(i))) {
-                    kmers.next(roller.canonical());
+                    kmers.next(s, roller.canonical());
                     if (roller.palindrome()) {
-                        kmers.next(roller.canonical());
+                        kmers.next(s, roller.canonical());
                     }
                 }
             }

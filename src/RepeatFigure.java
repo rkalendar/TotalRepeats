@@ -8,6 +8,7 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Locale;
 
 /**
  * Draws the repeat-landscape figures — the scalable SVG and the raster PNG —
@@ -137,10 +138,10 @@ final class RepeatFigure {
 
 // Format integers with thousands separators like your PNG labels
     private static String formatThousands(int v) {
-        return String.format("%,d", v);
+        return String.format(Locale.ROOT, "%,d", v);
     }
     private static String formatThousandsLong(long v) {
-        return String.format("%,d", v);
+        return String.format(Locale.ROOT, "%,d", v);
     }
     private int calculateClusterStep(int b) {
         if (b > 500) {
@@ -449,7 +450,7 @@ final class RepeatFigure {
 
         System.out.println("Saving picture " + (width + 100) + "x" + (height + 200) + " : " + pngfile);
         makeReady(TOP_FONT, seqslen.length > 0 ? sname : new String[]{sname[n]});
-        makeReady(TOP_FONT, String.format("%,d", 1234567890));
+        makeReady(TOP_FONT, String.format(Locale.ROOT, "%,d", 1234567890));
         makeReady(LABEL_FONT, "0123456789");
         PngWriter.write(width + 100, height + 200, (int) (DPI / inchToMeter), new File(pngfile), (g2d, top, bottom) -> {
             g2d.setStroke(new BasicStroke(dotSize));
@@ -508,7 +509,7 @@ final class RepeatFigure {
                     break;
                 }
             }
-            g2d.drawString(String.format("%,d", v), 63 + i * w, 44);
+            g2d.drawString(String.format(Locale.ROOT, "%,d", v), 63 + i * w, 44);
         }
     }
 

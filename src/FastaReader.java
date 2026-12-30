@@ -1,6 +1,5 @@
 import java.io.*;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -101,14 +100,14 @@ public final class FastaReader {
 
     /** Parse a FASTA file with nucleotide normalization. */
     public static FastaReader fromPath(Path fastaPath) throws IOException {
-        try (BufferedReader br = Files.newBufferedReader(fastaPath, StandardCharsets.US_ASCII)) {
+        try (BufferedReader br = InputFile.reader(fastaPath, StandardCharsets.US_ASCII.newDecoder())) {
             return parse(br, true, fastaPath.getFileName().toString());
         }
     }
 
     /** Parse a FASTA file, preserving original casing (e.g. for soft-masking). */
     public static FastaReader fromPathRaw(Path fastaPath) throws IOException {
-        try (BufferedReader br = Files.newBufferedReader(fastaPath, StandardCharsets.US_ASCII)) {
+        try (BufferedReader br = InputFile.reader(fastaPath, StandardCharsets.US_ASCII.newDecoder())) {
             return parse(br, false, fastaPath.getFileName().toString());
         }
     }

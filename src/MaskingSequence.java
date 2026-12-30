@@ -21,6 +21,7 @@ public class MaskingSequence implements RepeatMasker {
 
     private long gapsLen = 0;
     private long repeatsLen = 0;
+    private final int[] group;
 
     /**
      * A position must be covered by more than this many repeated k-mers before
@@ -33,6 +34,18 @@ public class MaskingSequence implements RepeatMasker {
     private static final int STRETCH = 1 << 17;
 
     // ── Public API ──────────────────────────────────────────────────────────
+    public MaskingSequence() {
+        this(null);
+    }
+
+    /**
+     * @param group the group of every sequence of {@link #maskCombined}, numbered from 0; only
+     * k-mers that occur in two groups make a block. Null: any two occurrences do
+     */
+    MaskingSequence(int[] group) {
+        this.group = group;
+    }
+
     /**
      * Mask repeat regions in a single sequence.
      *
@@ -107,7 +120,7 @@ public class MaskingSequence implements RepeatMasker {
          * boundary of real repeats.
          */
         final int top = kmer / 2 - 1;
-        final RepeatedKmers repeated = RepeatedKmers.of(seqs, kmer);
+        final RepeatedKmers repeated = RepeatedKmers.of(seqs, group, kmer);
         final LongAdder gaps = new LongAdder();
         final int[][] result = new int[seqs.length][];
         IntStream.range(0, seqs.length).parallel().forEach(c

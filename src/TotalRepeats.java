@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
+import java.io.InputStreamReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -11,6 +12,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -19,17 +21,17 @@ public class TotalRepeats {
     /** Release identifier, printed by -version, in the help header, at the start of
      *  every run and in the header of every annotation table, so that any output
      *  file can be traced to the build that produced it. */
-    public static final String VERSION = "4.8.2";
+    public static final String VERSION = "4.9.0";
 
     /** Boolean mode flags, canonical form: leading dashes stripped, lowercased. */
     private static final Set<String> KNOWN_FLAGS = Set.of(
             "amask", "nossr", "normal", "vector", "contain", "extunique",
             "maskonly", "readgff", "readmask", "maskscomp", "extract", "collate",
-            "joint", "combinemask", "homology", "seqshow", "msa");
+            "joint", "combinemask", "homology", "seqshow", "msa", "gff3", "bed", "landscape", "sensitive");
 
     /** key=value option keys, canonical form: leading dashes stripped, lowercased. */
     private static final Set<String> KNOWN_KEYS = Set.of(
-            "out", "lib", "ref", "kmer", "sln", "gap", "imgx", "flanks", "flangs", "image", "pangroup", "msa");
+            "out", "lib", "ref", "kmer", "sln", "gap", "imgx", "flanks", "flangs", "image", "pangroup", "msa", "landscape", "homology");
 
     /** Set by {@link #error}; decides the exit status. */
     private static boolean failed;
@@ -96,14 +98,14 @@ public class TotalRepeats {
                 }
                 int eq = t.indexOf('=');
                 if (eq >= 0) {                                       // key=value option
-                    String key = t.substring(0, eq).toLowerCase();
+                    String key = t.substring(0, eq).toLowerCase(Locale.ROOT);
                     if (KNOWN_KEYS.contains(key)) {
                         opts.putIfAbsent(key, t.substring(eq + 1));  // first occurrence wins; value case kept
                     } else {
                         System.err.println("Warning: unrecognized option ignored: " + tok);
                     }
                 } else {                                            // boolean flag
-                    String flag = t.toLowerCase();
+                    String flag = t.toLowerCase(Locale.ROOT);
                     if (KNOWN_FLAGS.contains(flag)) {
                         flagSet.add(flag);
                     } else {
@@ -206,8 +208,24 @@ public class TotalRepeats {
             if (flagSet.contains("combinemask")) {
                 combine = 3;
             }
-            if (flagSet.contains("homology")) {
+            // -homology: mask all that occurs twice in the files; -homology=between: only what two files have
+            boolean between = false;
+            if (flagSet.contains("homology") || opts.containsKey("homology")) {
                 combine = 4;
+                String v = opts.getOrDefault("homology", "all").trim().toLowerCase(Locale.ROOT);
+                switch (v) {
+                    case "between" -> between = true;
+                    case "all" -> between = false;
+                    default -> System.err.println("Warning: -homology=" + v + " not recognised (use all or between); using all");
+                }
+            }
+            if (combine > 0 && new File(infile).isFile()) {
+                String mode = new String[]{"-collate", "-joint", "-combinemask", "-homology"}[combine - 1];
+                System.err.println("Warning: " + mode + " has no effect here: it compares the files of a folder, and the input is a single file");
+                combine = 0;
+            }
+            if (!reffile.isEmpty() && (maskonly || extupmask || readgff || extract || maskfiles || combine == 4)) {
+                System.err.println("Warning: -lib has no effect here: this mode does not annotate repeats");
             }
             if (flagSet.contains("seqshow")) {
                 seqshow = true;
@@ -225,11 +243,30 @@ public class TotalRepeats {
             if (msa >= 0 && (maskonly || extupmask || readgff || extract || maskfiles || combine == 4)) {
                 System.err.println("Warning: -msa has no effect here: this mode does not cluster repeats into families");
             }
+            // -landscape / -landscape=N: the divergence of the copies of every family from its consensus.
+            int landscape = -1;            // -1 = off, 0 = every copy, N = a sample of N copies
+            if (opts.containsKey("landscape")) {
+                landscape = StrToInt(opts.get("landscape"));
+            } else if (flagSet.contains("landscape")) {
+                landscape = RepeatDivergence.DEFAULT_COPIES;
+            }
+            if (landscape >= 0 && (maskonly || extupmask || readgff || extract || maskfiles || combine == 4)) {
+                System.err.println("Warning: -landscape has no effect here: this mode does not cluster repeats into families");
+            }
+            final boolean sensitive = flagSet.contains("sensitive");   // look for old copies with the consensuses of the families
+            if (sensitive && (maskonly || extupmask || readgff || extract || maskfiles || combine == 4)) {
+                System.err.println("Warning: -sensitive has no effect here: this mode does not cluster repeats into families");
+            }
+            final boolean gff3 = flagSet.contains("gff3");   // -gff3, -bed: the blocks for genome browsers, beside each table
+            final boolean bed = flagSet.contains("bed");
+            if ((gff3 || bed) && (maskonly || extupmask || readgff || extract || maskfiles || combine == 4)) {
+                System.err.println("Warning: -gff3 and -bed have no effect here: this mode writes no annotation table");
+            }
             // What one genome is in the pangenome report of a combined run: an input
             // file (all its records together — the default) or every record on its own.
             boolean panByFile = true;
             if (opts.containsKey("pangroup")) {
-                String v = opts.get("pangroup").trim().toLowerCase();
+                String v = opts.get("pangroup").trim().toLowerCase(Locale.ROOT);
                 switch (v) {
                     case "file", "genome" -> panByFile = true;
                     case "record", "seq", "sequence" -> panByFile = false;
@@ -244,7 +281,7 @@ public class TotalRepeats {
             // gap defaults to 2*kmer, recomputed AFTER kmer is parsed so -kmer without -gap scales correctly.
             gap = opts.containsKey("gap") ? StrToInt(opts.get("gap")) : kmer + kmer;
             if (opts.containsKey("image")) { // image=40000x5000
-                String[] d = opts.get("image").toLowerCase().split("x");
+                String[] d = opts.get("image").toLowerCase(Locale.ROOT).split("x");
                 if (d.length > 1) {
                     width = StrToInt(d[0]);
                     hight = StrToInt(d[1]);
@@ -289,7 +326,7 @@ public class TotalRepeats {
                     }
 
                     if (combine > 0) {
-                        TotalRepeatsCombinedResult(combine, reffile, filelist, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, ssrdetect, outdir, panByFile);
+                        TotalRepeatsCombinedResult(combine, reffile, filelist, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, landscape, sensitive, gff3, bed, ssrdetect, outdir, panByFile, between);
                         return;
                     }
 
@@ -313,7 +350,7 @@ public class TotalRepeats {
                         for (String nfile : filelist) {
                             if (nfile != null) {
                                 try {
-                                    ReadingMaskFile(nfile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, fastclustering, clusterMode, msa, ssrdetect, outdir);
+                                    ReadingMaskFile(nfile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, fastclustering, clusterMode, msa, landscape, sensitive, gff3, bed, ssrdetect, outdir);
                                 } catch (Exception e) {
                                     error("Failed to open file: " + nfile + " — " + e.getMessage());
                                 }
@@ -351,7 +388,7 @@ public class TotalRepeats {
                     for (String nfile : filelist) {
                         if (nfile != null) {
                             try {
-                                TotalRepeatsResult(nfile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, ssrdetect, outdir);
+                                TotalRepeatsResult(nfile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, landscape, sensitive, gff3, bed, ssrdetect, outdir);
                             } catch (Exception e) {
                                 error("Failed to open file: " + nfile + " — " + e.getMessage());
                             }
@@ -365,7 +402,7 @@ public class TotalRepeats {
                         return;
                     }
                     if (readmask) {
-                        ReadingMaskFile(infile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, fastclustering, clusterMode, msa, ssrdetect, outdir);
+                        ReadingMaskFile(infile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, fastclustering, clusterMode, msa, landscape, sensitive, gff3, bed, ssrdetect, outdir);
                         return;
                     }
                     if (readgff) {
@@ -381,7 +418,7 @@ public class TotalRepeats {
                         return;
                     }
 
-                    TotalRepeatsResult(infile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, ssrdetect, outdir);
+                    TotalRepeatsResult(infile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, landscape, sensitive, gff3, bed, ssrdetect, outdir);
                 }
             } else {
                 // No file or folder to analyse: report the problem and show usage.
@@ -404,7 +441,7 @@ public class TotalRepeats {
     private static boolean isVersionRequest(String[] args) {
         for (String arg : args) {
             if (arg != null) {
-                switch (arg.trim().toLowerCase()) {
+                switch (arg.trim().toLowerCase(Locale.ROOT)) {
                     case "-version", "--version", "-v", "/version", "version" -> {
                         return true;
                     }
@@ -429,7 +466,7 @@ public class TotalRepeats {
             if (arg == null) {
                 continue;
             }
-            switch (arg.trim().toLowerCase()) {
+            switch (arg.trim().toLowerCase(Locale.ROOT)) {
                 case "-help", "--help", "-h", "--h", "-?", "--?", "/?", "/h", "/help", "help", "?", "-usage", "--usage", "/usage" -> {
                     return true;
                 }
@@ -448,6 +485,7 @@ public class TotalRepeats {
             "",
             "BASIC USAGE:",
             "  " + jar + " <input_file_or_folder> [options]",
+            "  FASTA files may be gzip-compressed (.gz).",
             "",
             "HELP:",
             "  -help, --help, -h, -?, /?, /h    Show this help message and exit",
@@ -484,6 +522,19 @@ public class TotalRepeats {
             "                       family_<ClusterID>.fasta, and the family consensus sequences,",
             "                       <output>.consensus.fasta (default: off). -msa takes the 500",
             "                       longest copies of a family, -msa=N the N longest, -msa=0 all",
+            "  -sensitive           After clustering, search the sequence with the consensus of every",
+            "                       family for old, diverged copies that the masker missed; they are",
+            "                       added to the families, the mask and all reports (default: off)",
+            "  -landscape           Measure how far the copies of every family have diverged from its",
+            "                       consensus (Kimura distance), the measure of their age: a table of",
+            "                       the families, a table and a figure of the bases by divergence",
+            "                       (default: off)",
+            "  -landscape=N         The same from N copies per family (default 1000; 0 = all copies)",
+            "  -gff3                Also write the repeat blocks as GFF3, <output>.gff3, for genome",
+            "                       browsers (IGV, JBrowse) and GFF3 tools; the .gff file is a table",
+            "                       of its own format (default: off)",
+            "  -bed                 Also write the repeat blocks as BED, <output>.bed, for genome",
+            "                       browsers and bedtools (default: off)",
             "  -nossr               Disable short tandem repeat (STR/SSR) detection (default: on)",
             "  -normal              Use single-threaded clustering (default: multithreaded, deterministic)",
             "  -vector              Cluster by the k-mers that blocks share and by their order: groups",
@@ -506,6 +557,8 @@ public class TotalRepeats {
             "                       per-file reports + combined report + pangenome report",
             "  -homology            Mask every region homologous within or between the files and",
             "                       keep what is unique (single-copy) to each sequence",
+            "  -homology=between    Mask only what other files have too; repeats within one file stay",
+            "                       unmasked. With -pangroup=record, or one file: other records",
             "  -pangroup=<file|record>",
             "                       What one genome is in the pangenome report of -collate / -joint /",
             "                       -combinemask: all records of an input file together (file, the",
@@ -608,7 +661,7 @@ public class TotalRepeats {
      */
     private static boolean isOwnOutput(String name, boolean readgff, boolean readmask,
             boolean extupmask, int combine) {
-        String n = name.toLowerCase();
+        String n = InputFile.plainName(name.toLowerCase(Locale.ROOT));   // also a compressed or indexed one
         if (n.endsWith(".png") || n.endsWith(".svg")) {
             return true;                                  // images: never an input
         }
@@ -617,6 +670,13 @@ public class TotalRepeats {
         }
         if (n.endsWith(FamilyAlignment.CONSENSUS_SUFFIX)) {
             return true;                                  // family consensus sequences written by -msa
+        }
+        if (n.endsWith(FamilyTable.SUFFIX) || n.endsWith(RepeatLandscape.FAMILIES_SUFFIX)
+                || n.endsWith(RepeatLandscape.LANDSCAPE_SUFFIX)) {
+            return true;                                  // tables of the families
+        }
+        if (n.endsWith(BrowserTracks.GFF3_SUFFIX) || n.endsWith(BrowserTracks.BED_SUFFIX)) {
+            return true;                                  // written by -gff3 and -bed
         }
         if (n.endsWith(".report")) {
             // -extunique writes the extracted unique blocks as FASTA records under
@@ -654,8 +714,8 @@ public class TotalRepeats {
 
     private static void TotalRepeatsCombinedResult(int combine, String reffile, String[] filelist,
             int kmer, int seqlen, int gap, int flanksshow, int imgx, boolean seqshow,
-            int width, int hight, boolean maskonly, boolean amask, boolean fst, int clusterMode, int msa,
-            boolean ssr, String outdir, boolean panByFile) throws IOException {
+            int width, int hight, boolean maskonly, boolean amask, boolean fst, int clusterMode, int msa, int landscape,
+            boolean sensitive, boolean gff3, boolean bed, boolean ssr, String outdir, boolean panByFile, boolean between) throws IOException {
 
         long startTime = System.nanoTime();
 
@@ -753,6 +813,10 @@ public class TotalRepeats {
         s2.SetSSRdetection(ssr);
         s2.SetClusterMode(clusterMode);
         s2.SetFamilyAlignment(msa);
+        s2.SetLandscape(landscape);
+        s2.SetSensitive(sensitive);
+        s2.SetBrowserTracks(gff3, bed);
+        s2.SetBetweenGenomes(between);
         if (panByFile) {
             s2.SetPangenomeGroups(recordFile.stream().mapToInt(Integer::intValue).toArray(),
                     fileLabels.toArray(String[]::new));
@@ -802,7 +866,7 @@ public class TotalRepeats {
 
     private static void TotalRepeatsResult(String infile, String reffile, int kmer, int seqlen,
             int gap, int flanksshow, int imgx, boolean seqshow, int width, int hight,
-            boolean maskonly, boolean amask, boolean fst, int clusterMode, int msa, boolean ssr, String outdir) {
+            boolean maskonly, boolean amask, boolean fst, int clusterMode, int msa, int landscape, boolean sensitive, boolean gff3, boolean bed, boolean ssr, String outdir) {
         try {
             long startTime = System.nanoTime();
 
@@ -834,6 +898,9 @@ public class TotalRepeats {
             s2.SetSSRdetection(ssr);
             s2.SetClusterMode(clusterMode);
             s2.SetFamilyAlignment(msa);
+            s2.SetLandscape(landscape);
+            s2.SetSensitive(sensitive);
+            s2.SetBrowserTracks(gff3, bed);
             s2.SetFlanks(flanksshow);
             s2.SetFileName(resolveOutputDir(infile, outdir) + File.separator + new File(infile).getName());
 
@@ -909,7 +976,7 @@ public class TotalRepeats {
         String parentDir = resolveOutputDir(inputFile, outdir);
         Path input = Paths.get(inputFile);
 
-        try (BufferedReader reader = new BufferedReader(new FileReader(inputFile)); BufferedWriter report = new BufferedWriter(new FileWriter(parentDir + File.separator + "report.txt", !used.isEmpty()))) {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(InputFile.open(input))); BufferedWriter report = new BufferedWriter(new FileWriter(parentDir + File.separator + "report.txt", !used.isEmpty()))) {
             System.out.println("\nTotalRepeats " + VERSION + " - running...");
             long l = 0;
             long r = 0;
@@ -961,7 +1028,7 @@ public class TotalRepeats {
         report.newLine();
         report.write("Total masked length (nt)= " + r);
         report.newLine();
-        report.write("Masked= " + String.format("%.2f", l > 0 ? (100.0 * r) / l : 0.0) + "%\n");
+        report.write("Masked= " + String.format(Locale.ROOT, "%.2f", l > 0 ? (100.0 * r) / l : 0.0) + "%\n");
     }
 
     /**
@@ -981,11 +1048,11 @@ public class TotalRepeats {
             base = "_" + base;   // device names Windows reserves whatever the extension
         }
         Path out = Paths.get(dir, base + ".fasta");
-        for (int k = 2; used.contains(out.getFileName().toString().toLowerCase())
+        for (int k = 2; used.contains(out.getFileName().toString().toLowerCase(Locale.ROOT))
                 || (Files.exists(out) && Files.isSameFile(out, input)); k++) {
             out = Paths.get(dir, base + "_" + k + ".fasta");
         }
-        used.add(out.getFileName().toString().toLowerCase());
+        used.add(out.getFileName().toString().toLowerCase(Locale.ROOT));
         return out;
     }
 
@@ -1021,7 +1088,7 @@ public class TotalRepeats {
 
     private static void ReadingMaskFile(String inputFile, String reffile, int kmer, int seqlen,
             int gap, int flanksshow, int imgx, boolean seqshow, int width, int hight,
-            boolean fst, int clusterMode, int msa, boolean ssr, String outdir) {
+            boolean fst, int clusterMode, int msa, int landscape, boolean sensitive, boolean gff3, boolean bed, boolean ssr, String outdir) {
         try {
             FastaReader rf = FastaReader.fromPathRaw(Paths.get(inputFile));
 
@@ -1047,6 +1114,9 @@ public class TotalRepeats {
             s2.SetSSRdetection(ssr);
             s2.SetClusterMode(clusterMode);
             s2.SetFamilyAlignment(msa);
+            s2.SetLandscape(landscape);
+            s2.SetSensitive(sensitive);
+            s2.SetBrowserTracks(gff3, bed);
             s2.SetFlanks(flanksshow);
             s2.SetFileName(resolveOutputDir(inputFile, outdir) + File.separator + new File(inputFile).getName());
 

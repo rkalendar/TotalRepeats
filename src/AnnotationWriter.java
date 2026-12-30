@@ -2,6 +2,7 @@ import java.io.BufferedWriter;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Locale;
 
 /**
  * Writes the repeat annotation table for one run.
@@ -102,9 +103,9 @@ final class AnnotationWriter {
             sr.append("#TotalRepeats " + TotalRepeats.VERSION + " (2024-2026) by Ruslan Kalendar (ruslan.kalendar@helsinki.fi) https://github.com/rkalendar/TotalRepeats\n");
             sr.append("#kmer=").append(kmerln).append("\n").append("#Minimal repeat block size=").append(minlenseq).append("\n");
             sr.append("#Sequence length (bp)=").append(l).append("\n");
-            sr.append("#Sequence coverage by repeats=").append(String.format("%.2f", repeatslen)).append("%\n");
-            sr.append("#Short tandem repeat (STR) sequence coverage=").append(String.format("%.2f", ssrglobal)).append("%\n");
-            sr.append("#Sequence gap (bp)=").append((int) gapslen).append(" (").append(String.format("%.4f", gaps)).append("%)\n");
+            sr.append("#Sequence coverage by repeats=").append(String.format(Locale.ROOT, "%.2f", repeatslen)).append("%\n");
+            sr.append("#Short tandem repeat (STR) sequence coverage=").append(String.format(Locale.ROOT, "%.2f", ssrglobal)).append("%\n");
+            sr.append("#Sequence gap (bp)=").append((int) gapslen).append(" (").append(String.format(Locale.ROOT, "%.4f", gaps)).append("%)\n");
             sr.append("#Masking time taken: ").append(maskduration).append(" seconds\n");
             sr.append("#Total duration: ").append(duration).append(" seconds\n");
             sr.append("#Repeats search for: ");
@@ -164,8 +165,8 @@ final class AnnotationWriter {
                         if (flanks > 0) {
                             int fs = Math.max(recStart, z7[j] - flanks);
                             int fe = Math.min(recEnd, stop + flanks);
-                            String s1 = (fs < z7[j]) ? seq[n].substring(fs, z7[j]).toUpperCase() : "";
-                            String s2 = (fe > stop) ? seq[n].substring(stop, fe).toUpperCase() : "";
+                            String s1 = (fs < z7[j]) ? seq[n].substring(fs, z7[j]).toUpperCase(Locale.ROOT) : "";
+                            String s2 = (fe > stop) ? seq[n].substring(stop, fe).toUpperCase(Locale.ROOT) : "";
                             s0 = s1 + s0 + s2;
                         }
                         if (z7[j + 1] < 0) {
@@ -216,9 +217,9 @@ final class AnnotationWriter {
             sr.append("#TotalRepeats " + TotalRepeats.VERSION + " (2024-2026) by Ruslan Kalendar (ruslan.kalendar@helsinki.fi) https://github.com/rkalendar/TotalRepeats\n");
             sr.append("#kmer=").append(kmerln).append("\n").append("#Minimal repeat block size=").append(minlenseq).append("\n");
             sr.append("#Sequence length (bp)=").append(l).append("\n");
-            sr.append("#Sequence coverage by repeats=").append(String.format("%.2f", repeatslen)).append("%\n");
-            sr.append("#Short tandem repeat (STR) sequence coverage=").append(String.format("%.2f", ssrglobal)).append("%\n");
-            sr.append("#Sequence gap (bp)=").append((long) gapslen).append(" (").append(String.format("%.4f", gaps)).append("%)\n");
+            sr.append("#Sequence coverage by repeats=").append(String.format(Locale.ROOT, "%.2f", repeatslen)).append("%\n");
+            sr.append("#Short tandem repeat (STR) sequence coverage=").append(String.format(Locale.ROOT, "%.2f", ssrglobal)).append("%\n");
+            sr.append("#Sequence gap (bp)=").append((long) gapslen).append(" (").append(String.format(Locale.ROOT, "%.4f", gaps)).append("%)\n");
             sr.append("#Masking time taken: ").append(maskduration).append(" seconds\n");
             sr.append("#Total duration: ").append(duration).append(" seconds\n");
             sr.append("#Repeats search for: ");
@@ -279,8 +280,8 @@ final class AnnotationWriter {
                         if (flanks > 0) {
                             long fs = Math.max(recStart, z7[j] - flanks);
                             long fe = Math.min(recEnd, stop + flanks);
-                            String s1 = (fs < z7[j]) ? store.substring(fs, z7[j]).toUpperCase() : "";
-                            String s2 = (fe > stop) ? store.substring(stop, fe).toUpperCase() : "";
+                            String s1 = (fs < z7[j]) ? store.substring(fs, z7[j]).toUpperCase(Locale.ROOT) : "";
+                            String s2 = (fe > stop) ? store.substring(stop, fe).toUpperCase(Locale.ROOT) : "";
                             s0 = s1 + s0 + s2;
                         }
                         if (z7[j + 1] < 0) {

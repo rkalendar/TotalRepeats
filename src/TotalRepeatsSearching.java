@@ -6,7 +6,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 public final class TotalRepeatsSearching {
 
@@ -83,6 +87,7 @@ public final class TotalRepeatsSearching {
 
     /** Mask by pairwise extension of shared k-mers ({@code -amask}) instead of k-mer coverage. */
     public void SetPairwiseMask(boolean i) {
+        pairwise = i;
         SetMasker(i ? MaskingPairwiseAlignmentSequence::new : MaskingSequence::new);
     }
 
@@ -103,6 +108,22 @@ public final class TotalRepeatsSearching {
     /** Copies aligned per family for the -msa output: -1 = no alignment, 0 = every copy. */
     public void SetFamilyAlignment(int i) {
         msaCopies = i;
+    }
+
+    /** Whether the blocks are also written for genome browsers, as GFF3 and as BED. */
+    public void SetBrowserTracks(boolean gff3, boolean bed) {
+        writeGff3 = gff3;
+        writeBed = bed;
+    }
+
+    /** Copies aligned per family for the -landscape output: -1 = none, 0 = every copy. */
+    public void SetLandscape(int i) {
+        landscapeCopies = i;
+    }
+
+    /** Whether the sequence is searched for old copies with the consensuses of the families. */
+    public void SetSensitive(boolean i) {
+        sensitive = i;
     }
 
     public void SetShowSeq(boolean i) {
@@ -225,6 +246,9 @@ public final class TotalRepeatsSearching {
         double[] gapLenStat = new double[nseq];
         double[] gapPctStat = new double[nseq];
         long[] maskTime = new long[nseq];      // nanoseconds, STR search and masking
+        long repBpAll = 0;                     // bases of all files together, for the combined report
+        long ssrBpAll = 0;
+        long gapBpAll = 0;
 
         String[] seqs = seq;     // keep the individual sequences for the per-file reports
 
@@ -241,7 +265,7 @@ public final class TotalRepeatsSearching {
             LowComplexitySequence2 m1 = new LowComplexitySequence2();
             // A mask-derived input carries its repeats as lower case, which the STR
             // detector must not read as a case distinction.
-            m1.FindAllSSRs(source == CombineSource.MASKS ? seq[i].toLowerCase() : seq[i],
+            m1.FindAllSSRs(source == CombineSource.MASKS ? seq[i].toLowerCase(Locale.ROOT) : seq[i],
                     telomers, SSRdetection);
             int[] ssr = m1.IntBlocks();
             int[] copy = Arrays.copyOf(ssr, ssr.length);   // LOCAL blocks for this file's .msk
@@ -265,12 +289,15 @@ public final class TotalRepeatsSearching {
                 repeatslen = ms.repeatLength();
                 gapslen = ms.gapsLength();
             }
+            repBpAll += (long) repeatslen;
+            ssrBpAll += (long) ssrglobal;
+            gapBpAll += (long) gapslen;
             repeatslen = percent(repeatslen, l - gapslen);
             ssrglobal = percent(ssrglobal, l - gapslen);
             gaps = percent(gapslen, l);
-            System.out.println("Sequence coverage by repeats=" + String.format("%.2f", repeatslen) + "%");
-            System.out.println("Short tandem repeat (STR) sequence coverage=" + String.format("%.2f", ssrglobal) + "%");
-            System.out.println("Sequence gap (bp)=" + (int) gapslen + " (" + String.format("%.4f", gaps) + "%)");
+            System.out.println("Sequence coverage by repeats=" + String.format(Locale.ROOT, "%.2f", repeatslen) + "%");
+            System.out.println("Short tandem repeat (STR) sequence coverage=" + String.format(Locale.ROOT, "%.2f", ssrglobal) + "%");
+            System.out.println("Sequence gap (bp)=" + (int) gapslen + " (" + String.format(Locale.ROOT, "%.4f", gaps) + "%)");
             maskTime[i] = System.nanoTime() - seqStart;
             maskduration = maskTime[i] / 1_000_000_000;
             System.out.println("Masking time taken: " + maskduration + " seconds\n");
@@ -284,7 +311,7 @@ public final class TotalRepeatsSearching {
             // Per-file mask is written from LOCAL coordinates over seq[i] — but only
             // when this run did the masking. In -combinemask the masks are the input,
             // so writing them back out would merely copy them.
-            if (source == CombineSource.SEQUENCES) {
+            if (source == CombineSource.SEQUENCES && (MaskOnly || !sensitive)) {
                 filePath = filesPath[i];
                 SavingMask3("", i, u, copy);
             }
@@ -294,6 +321,8 @@ public final class TotalRepeatsSearching {
             sz = sz + l;            // long accumulation (no int overflow at >2.1 Gb)
             seqslen[i] = sz;
         }
+
+        printCombinedHeader(repBpAll, ssrBpAll, gapBpAll, sz);   // also for the combined report
 
         if (MaskOnly && source == CombineSource.SEQUENCES) {
             return;                 // masks and statistics are out
@@ -313,6 +342,26 @@ public final class TotalRepeatsSearching {
 
         System.out.println("\nClustering started...");
         ClusteringMaskingCombined(store, u2, fst, bbL);
+        if (sensitive) {
+            ArrayList<long[]> found = searchFamilies(store, bbL, fst);
+            printCombinedHeader(repBpAll + foundBp, ssrBpAll, gapBpAll, l);
+            seq = seqs;
+            long start = 0;
+            for (int i = 0; i < nseq; i++) {
+                int[] before = blocksOf(localRows(bbL, start, seqslen[i]));
+                int[] after = blocksOf(localRows(found, start, seqslen[i]));
+                repStat[i] += percent(lengthOf(after) - lengthOf(before), seqs[i].length() - gapLenStat[i]);
+                if (source == CombineSource.SEQUENCES) {
+                    double all = repeatslen;
+                    repeatslen = repStat[i];            // of this file, for the header of its mask
+                    filePath = filesPath[i];
+                    SavingMask3("", i, after, sliceBlocksLocalLong(ssr2, start, seqslen[i]));
+                    repeatslen = all;
+                }
+                start = seqslen[i];
+            }
+            bbL = found;
+        }
 
         if (bbL != null) {
             maskduration = Arrays.stream(maskTime).sum() / 1_000_000_000;   // of all files together
@@ -320,6 +369,7 @@ public final class TotalRepeatsSearching {
             // Combined report + picture use long coordinates and read the sequence
             // through the SeqStore (so SeqShow works across the whole concatenation).
             SavingGFFLong(ReportFilePath, l, seqslen, bbL, store);
+            SavingFamilyTableLong(ReportFilePath, nseq + " sequences", bbL, store, (long) gapslen, fst);
             SavingFamiliesLong(ReportFilePath, bbL, store, sname, fst);
             SavingSVGLong(ReportFilePath, k, l, iwidth, iheight, seqslen, bbL);
             SavingPangenomeCombined(ReportFilePath, seqslen, bbL, l);   // pangenome: core / accessory / unique families
@@ -338,11 +388,7 @@ public final class TotalRepeatsSearching {
                 long end = seqslen[i];
                 int li = seqs[i].length();
 
-                ArrayList<int[]> bbLocal = new ArrayList<>(bbL.size());
-                for (long[] z7 : bbL) {
-                    bbLocal.add(sliceBlocksLocalLong(z7, start, end)); // same order/count as combined
-                }
-                bb = bbLocal;
+                bb = localRows(bbL, start, end);         // same order and count as in the combined run
 
                 // restore this sequence's own statistics for the report header
                 repeatslen = repStat[i];
@@ -412,10 +458,19 @@ public final class TotalRepeatsSearching {
         }
     }
 
+    /** Whether -homology masks only what other genomes have too, and not the repeats within one. */
+    public void SetBetweenGenomes(boolean i) {
+        between = i;
+    }
+
+    /**
+     * The {@code -homology} mode: masks everything that occurs twice in the whole set, or, with
+     * {@link #SetBetweenGenomes}, what occurs in at least two genomes. A genome is there what it is
+     * in the pangenome report: an input file, or a record when so chosen or when there is one file.
+     */
     public void RunHomologyMasking(int k) throws IOException {
         startTime = System.nanoTime();
         int[][] ssr = new int[nseq][];
-        int[] ssrlen = new int[nseq];
         long[] seqslen = new long[nseq];   // global end offset of each sequence (for slicing u2)
 
         long sz = 0;
@@ -423,7 +478,6 @@ public final class TotalRepeatsSearching {
             LowComplexitySequence2 m1 = new LowComplexitySequence2();
             m1.FindAllSSRs(seq[i], telomers, SSRdetection);
             ssr[i] = m1.IntBlocks();
-            ssrlen[i] = m1.GetTotalRepeats();
             sz += seq[i].length();
             seqslen[i] = sz;
         }
@@ -432,7 +486,17 @@ public final class TotalRepeatsSearching {
         // k-mer map over ALL sequences (the same cross-sequence detection the former
         // MaskingSequences gave), returning GLOBAL long blocks. ssr holds the
         // STR blocks of every sequence. No >2.1 Gb String/array is ever built.
+        final boolean files = panRecordGenome != null && panGenomeNames != null && panGenomeNames.length >= 2;
         RepeatMasker ms = newMasker();
+        if (between) {
+            final int[] genome = files ? panRecordGenome : IntStream.range(0, nseq).toArray();
+            ms = pairwise ? new MaskingPairwiseAlignmentSequence(genome) : new MaskingSequence(genome);
+            if (nseq < 2) {
+                System.err.println("Warning: -homology=between has nothing to compare: the folder holds a single sequence");
+            }
+            System.out.println("Masking what occurs in at least two of the " + (files ? panGenomeNames.length + " files" : nseq + " records") + "\n");
+        }
+        final String covered = between ? "Sequence shared with other genomes" : "Sequence coverage by total repeats";
         long[] u2 = ms.maskCombined(seq, ssr, kmerln, minlenseq, gap);
         long repBpAll = ms.repeatLength();   // combined totals (used for the summary line)
         long gapBpAll = ms.gapsLength();
@@ -446,48 +510,60 @@ public final class TotalRepeatsSearching {
             // Identical to the old rs.get(i), since maskCombined emits the same blocks.
             int[] u = sliceBlocksLocalLong(u2, start, end);
 
-            // per-sequence repeat / gap recomputed from the slice — equal to the old
-            // rplen[i] / gplen[i] (gaps = N/n bases, as MaskingSequences counted them).
-            long repBp = 0;
-            for (int j = 1; j < u.length; j += 2) {
-                repBp += Math.abs(u[j]);
-            }
-            long gapBp = 0;
-            for (int p = 0; p < l; p++) {
-                char ch = seq[i].charAt(p);
-                if (ch == 'N' || ch == 'n') {
-                    gapBp++;
-                }
-            }
-
-            // same (integer-division) arithmetic and output format as before; an
-            // empty or all-gap record reads 0 instead of dividing by zero
-            long eff = l - gapBp;
-            repeatslen = (eff > 0) ? (repBp * 100) / eff : 0;
-            double gps = (l > 0) ? (gapBp * 100) / l : 0;
-            double ssrln = (eff > 0) ? (ssrlen[i] * 100) / eff : 0;
-
+            statistics(seq[i], u, ssr[i]);
             System.out.println(sname[i]);
             System.out.println("Target sequence length = " + l + " nt");
-            System.out.println("Sequence coverage by total repeats=" + String.format("%.2f", repeatslen) + "%");
-            System.out.println("Short tandem repeat (STR) sequence coverage=" + String.format("%.2f", ssrln) + "%");
-            System.out.println("Sequence gap (bp)=" + (int) gapBp + " (" + String.format("%.4f", gps) + "%)\n");
+            System.out.println(covered + "=" + String.format(Locale.ROOT, "%.2f", repeatslen) + "%");
+            System.out.println("Short tandem repeat (STR) sequence coverage=" + String.format(Locale.ROOT, "%.2f", ssrglobal) + "%");
+            System.out.println("Sequence gap (bp)=" + (int) gapslen + " (" + String.format(Locale.ROOT, "%.4f", gaps) + "%)\n");
 
             // filesPath[i] already names this record, so no record number is appended
             filePath = filesPath[i];
-            SavingMask3("", i, u, ssr[i]);
+            if (between) {
+                masks().writeMaskTo("", i, u, besideBlocks(ssr[i], u, gap), covered);
+            } else {
+                SavingMask3("", i, u, ssr[i]);
+            }
 
             start = end;
         }
 
         // Combined summary over all sequences.
         long effAll = (sz - gapBpAll > 0) ? (sz - gapBpAll) : sz;
-        System.out.println("Combined coverage by total repeats=" + String.format("%.2f", percent(repBpAll, effAll)) + "%");
+        System.out.println((between ? "Combined share of such sequence=" : "Combined coverage by total repeats=") + String.format(Locale.ROOT, "%.2f", percent(repBpAll, effAll)) + "%");
 
         maskduration = (System.nanoTime() - startTime) / 1000000000;
         System.out.println("Masking time taken: " + maskduration + " seconds\n");
     }
 
+    /**
+     * The STRs that lie at most {@code gap} bases from a block, or from another such STR. An STR alone
+     * tells nothing of common descent, so what stands around it decides whether it is shared.
+     */
+    static int[] besideBlocks(int[] str, int[] blocks, int gap) {
+        final boolean[] beside = new boolean[str.length / 2];
+        long end = Long.MIN_VALUE / 2;                 // of the last block or such STR before this one
+        for (int i = 0, b = 0; i < beside.length; i++) {
+            for (; b < blocks.length && blocks[b] <= str[2 * i]; b += 2) {
+                end = Math.max(end, blocks[b] + blocks[b + 1]);
+            }
+            if (str[2 * i] - end <= gap) {
+                beside[i] = true;
+                end = str[2 * i] + str[2 * i + 1];
+            }
+        }
+        long start = Long.MAX_VALUE;                   // of the first one after it
+        for (int i = beside.length - 1, b = blocks.length - 2; i >= 0; i--) {
+            for (; b >= 0 && blocks[b] >= str[2 * i]; b -= 2) {
+                start = Math.min(start, blocks[b]);
+            }
+            beside[i] |= start - (str[2 * i] + str[2 * i + 1]) <= gap;
+            if (beside[i]) {
+                start = str[2 * i];
+            }
+        }
+        return IntStream.range(0, str.length).filter(j -> beside[j / 2]).map(j -> str[j]).toArray();
+    }
 
     /**
      * The {@code -joint} mode: one shared k-mer table over ALL sequences
@@ -540,17 +616,12 @@ public final class TotalRepeatsSearching {
         System.out.println("Masking time taken: " + maskduration + " seconds\n");
 
         // ── 3) per-file .msk from sliced LOCAL blocks ──
-        long start = 0;
-        for (int i = 0; i < nseq; i++) {
-            long end = seqslen[i];
-            int[] uLoc = sliceBlocksLocalLong(u2, start, end);
-            int[] ssrLoc = sliceBlocksLocalLong(ssr2, start, end);
-            lowercaseAndSaveMsk(i, seqs[i], uLoc, ssrLoc);
-            start = end;
+        if (MaskOnly || !sensitive) {
+            saveMasks(seqs, seqslen, u2, ssr2);
         }
 
         if (MaskOnly) {
-            start = 0;
+            long start = 0;
             for (int i = 0; i < nseq; i++) {
                 recordStatistics(i, seqs[i], sliceBlocksLocalLong(u2, start, seqslen[i]),
                         sliceBlocksLocalLong(ssr2, start, seqslen[i]));
@@ -570,9 +641,16 @@ public final class TotalRepeatsSearching {
             System.out.println("Clustering started...");
             ClusteringMaskingCombined(store, u2, fst, bbL);
         }
+        if (sensitive) {
+            bbL = searchFamilies(store, bbL, fst);
+            u2 = longBlocksOf(bbL);
+            printCombinedHeader(repBpAll + foundBp, ssrBpAll, gapBpAll, sz);
+            saveMasks(seqs, seqslen, u2, ssr2);
+        }
 
         if (bbL != null) {
             SavingGFFLong(ReportFilePath, l, seqslen, bbL, store);
+            SavingFamilyTableLong(ReportFilePath, nseq + " sequences", bbL, store, (long) gapslen, fst);
             SavingFamiliesLong(ReportFilePath, bbL, store, sname, fst);
             SavingSVGLong(ReportFilePath, k, l, iwidth, iheight, seqslen, bbL);
             SavingPangenomeCombined(ReportFilePath, seqslen, bbL, l);
@@ -595,9 +673,28 @@ public final class TotalRepeatsSearching {
         ssrglobal = percent(ssrBp, eff);
         gapslen = gapBp;
         gaps = percent(gapBp, lenAll);
-        System.out.println("\nCombined: sequence coverage by repeats=" + String.format("%.2f", repeatslen) + "%");
-        System.out.println("Combined: short tandem repeat (STR) sequence coverage=" + String.format("%.2f", ssrglobal) + "%");
-        System.out.println("Combined: sequence gap (bp)=" + gapslen + " (" + String.format("%.4f", gaps) + "%)");
+        System.out.println("\nCombined: sequence coverage by repeats=" + String.format(Locale.ROOT, "%.2f", repeatslen) + "%");
+        System.out.println("Combined: short tandem repeat (STR) sequence coverage=" + String.format(Locale.ROOT, "%.2f", ssrglobal) + "%");
+        System.out.println("Combined: sequence gap (bp)=" + gapBp + " (" + String.format(Locale.ROOT, "%.4f", gaps) + "%)");
+    }
+
+    /** The masks of all files of a {@code -joint} run, from its GLOBAL blocks. */
+    private void saveMasks(String[] seqs, long[] seqslen, long[] u2, long[] ssr2) throws IOException {
+        long start = 0;
+        for (int i = 0; i < nseq; i++) {
+            long end = seqslen[i];
+            lowercaseAndSaveMsk(i, seqs[i], sliceBlocksLocalLong(u2, start, end), sliceBlocksLocalLong(ssr2, start, end));
+            start = end;
+        }
+    }
+
+    /** The rows of the combined clustering restricted to one sequence, in its LOCAL coordinates. */
+    private ArrayList<int[]> localRows(ArrayList<long[]> rows, long start, long end) {
+        ArrayList<int[]> local = new ArrayList<>(rows.size());
+        for (long[] row : rows) {
+            local.add(sliceBlocksLocalLong(row, start, end));
+        }
+        return local;
     }
 
     /**
@@ -618,11 +715,7 @@ public final class TotalRepeatsSearching {
             int[] uLocal = sliceBlocksLocalLong(u2, start, end);
             recordStatistics(i, seqs[i], uLocal, ssrLocal);
 
-            ArrayList<int[]> bbLocal = new ArrayList<>(bbL.size());
-            for (long[] z7 : bbL) {
-                bbLocal.add(sliceBlocksLocalLong(z7, start, end));
-            }
-            bb = bbLocal;
+            bb = localRows(bbL, start, end);
 
             filePath = filesPath[i];
             SavingGFF(filesPath[i], i, li, new int[0]);
@@ -633,8 +726,8 @@ public final class TotalRepeatsSearching {
         }
     }
 
-    /** Sets and prints the statistics of record {@code i} of a combined run, from its LOCAL blocks. */
-    private void recordStatistics(int i, String s, int[] u, int[] ssr) {
+    /** Sets the coverage of one sequence by its blocks and STRs. Gaps are, as for the maskers, all that is not a, c, g or t. */
+    private void statistics(String s, int[] u, int[] ssr) {
         final int l = s.length();
         long repBp = 0;
         for (int j = 1; j < u.length; j += 2) {
@@ -646,22 +739,25 @@ public final class TotalRepeatsSearching {
         }
         long gapBp = 0;
         for (int p = 0; p < l; p++) {
-            char ch = s.charAt(p);
-            if (ch == 'N' || ch == 'n') {
-                gapBp++;
-            }
+            gapBp += (Tables.dx2[s.charAt(p)] == 4) ? 1 : 0;
         }
         final long eff = (l - gapBp > 0) ? (l - gapBp) : l;
         repeatslen = percent(repBp, eff);
         ssrglobal = percent(ssrBp, eff);
         gapslen = gapBp;
         gaps = percent(gapBp, l);
+    }
+
+    /** Sets and prints the statistics of record {@code i} of a combined run, from its LOCAL blocks. */
+    private void recordStatistics(int i, String s, int[] u, int[] ssr) {
+        statistics(s, u, ssr);
+        final int l = s.length();
 
         System.out.println("\n" + sname[i]);
         System.out.println("Target sequence length = " + l + " nt");
-        System.out.println("Sequence coverage by repeats=" + String.format("%.2f", repeatslen) + "%");
-        System.out.println("Short tandem repeat (STR) sequence coverage=" + String.format("%.2f", ssrglobal) + "%");
-        System.out.println("Sequence gap (bp)=" + (int) gapslen + " (" + String.format("%.4f", gaps) + "%)");
+        System.out.println("Sequence coverage by repeats=" + String.format(Locale.ROOT, "%.2f", repeatslen) + "%");
+        System.out.println("Short tandem repeat (STR) sequence coverage=" + String.format(Locale.ROOT, "%.2f", ssrglobal) + "%");
+        System.out.println("Sequence gap (bp)=" + (int) gapslen + " (" + String.format(Locale.ROOT, "%.4f", gaps) + "%)");
     }
 
     /**
@@ -696,7 +792,7 @@ public final class TotalRepeatsSearching {
                 System.out.println("Target sequence length = " + l + " nt");
 
                 LowComplexitySequence2 m1 = new LowComplexitySequence2();
-                m1.FindAllSSRs(seq[i].toLowerCase(), telomers, SSRdetection);
+                m1.FindAllSSRs(seq[i].toLowerCase(Locale.ROOT), telomers, SSRdetection);
                 byte[] ssrmsk = m1.MapBytes();
                 int[] ssr = m1.IntBlocks();
                 ssrglobal = m1.GetTotalRepeats();
@@ -711,9 +807,9 @@ public final class TotalRepeatsSearching {
                 ssrglobal = percent(ssrglobal, l - gapslen);
                 gaps = percent(gapslen, l);
 
-                System.out.println("Sequence coverage by repeats=" + String.format("%.2f", repeatslen) + "%");
-                System.out.println("Short tandem repeat (STR) sequence coverage=" + String.format("%.2f", ssrglobal) + "%");
-                System.out.println("Sequence gap (bp)=" + (int) gapslen + " (" + String.format("%.4f", gaps) + "%)\n");
+                System.out.println("Sequence coverage by repeats=" + String.format(Locale.ROOT, "%.2f", repeatslen) + "%");
+                System.out.println("Short tandem repeat (STR) sequence coverage=" + String.format(Locale.ROOT, "%.2f", ssrglobal) + "%");
+                System.out.println("Sequence gap (bp)=" + (int) gapslen + " (" + String.format(Locale.ROOT, "%.4f", gaps) + "%)\n");
 
                 maskduration = (System.nanoTime() - startTime) / 1000000000;
                 System.out.println("Time taken for mask analysis: " + maskduration + " seconds\n");
@@ -721,9 +817,13 @@ public final class TotalRepeatsSearching {
                 if (u.length > 1) {
                     System.out.println("Clustering started...");
                     ClusteringMasking(seq[i], u, fst);
+                    if (sensitive) {
+                        SearchingFamilies(i, l, fst);
+                    }
                 }
                 if (bb != null) {
                     SavingGFF("", i, l, new int[0]);
+                    SavingFamilyTable(i, fst);
                     SavingFamilies(i, fst);
                     SavingPicture("", k, i, l, iwidth, iheight, new int[0]);
                     SavingSVG("", k, i, l, iwidth, iheight, new int[0]);//(int k, int n, int len, int dw, int dh, int[] seqslen)                            
@@ -781,9 +881,9 @@ public final class TotalRepeatsSearching {
                 ssrglobal = percent(ssrglobal, l - gapslen);
                 gaps = percent(gapslen, l);
 
-                System.out.println("Sequence coverage by repeats=" + String.format("%.2f", repeatslen) + "%");
-                System.out.println("Short tandem repeat (STR) sequence coverage=" + String.format("%.2f", ssrglobal) + "%");
-                System.out.println("Sequence gap (bp)=" + (int) gapslen + " (" + String.format("%.4f", gaps) + "%)\n");
+                System.out.println("Sequence coverage by repeats=" + String.format(Locale.ROOT, "%.2f", repeatslen) + "%");
+                System.out.println("Short tandem repeat (STR) sequence coverage=" + String.format(Locale.ROOT, "%.2f", ssrglobal) + "%");
+                System.out.println("Sequence gap (bp)=" + (int) gapslen + " (" + String.format(Locale.ROOT, "%.4f", gaps) + "%)\n");
 
                 maskduration = (System.nanoTime() - startTime) / 1000000000;
                 System.out.println("Masking time taken: " + maskduration + " seconds\n");
@@ -792,14 +892,21 @@ public final class TotalRepeatsSearching {
                 if (MaskOnly) {
                     SavingMask(i, u, ssr);
                 } else {
-                    SavingMask(i, u, ssr);
+                    if (!sensitive) {
+                        SavingMask(i, u, ssr);
+                    }
                     System.out.println("Clustering started...");
                     ClusteringMasking(seq[i], u, fst);
+                    if (sensitive) {
+                        SearchingFamilies(i, l, fst);
+                        SavingMask(i, blocksOf(bb), ssr);
+                    }
                 }
                 // }
 
                 if (!MaskOnly && bb != null) {
                     SavingGFF("", i, l, new int[0]);
+                    SavingFamilyTable(i, fst);
                     SavingFamilies(i, fst);
                     SavingPicture("", k, i, l, iwidth, iheight, new int[0]);
                     SavingSVG("", k, i, l, iwidth, iheight, new int[0]);//(int k, int n, int len, int dw, int dh, int[] seqslen)
@@ -926,7 +1033,7 @@ public final class TotalRepeatsSearching {
      */
     private void lowercaseAndSaveMsk(int i, String s, int[] u, int[] ssr) throws IOException {
         int l = s.length();
-        byte[] ci = s.toUpperCase().getBytes();
+        byte[] ci = s.toUpperCase(Locale.ROOT).getBytes();
         MaskWriter.softMask(ci, u, l);
         MaskWriter.softMask(ci, ssr, l);
         filePath = filesPath[i];
@@ -947,10 +1054,91 @@ public final class TotalRepeatsSearching {
 
     private void SavingGFF(String reportfile, int n, int l, int[] h) throws IOException {
         annotations().writeTable(reportfile, n, l, h);
+        if (writeGff3 || writeBed) {
+            String base = reportfile.isEmpty() ? filePath + "_" + (n + 1) : reportfile;
+            BrowserTracks tracks = new BrowserTracks(sname[n], l, bb, refclust, refsname);
+            if (writeGff3) {
+                tracks.writeGff3(base);
+            }
+            if (writeBed) {
+                tracks.writeBed(base);
+            }
+        }
     }
 
     private void SavingGFFLong(String reportfile, long l, long[] h, ArrayList<long[]> bbL, SeqStore store) throws IOException {
         annotations().writeTableLong(reportfile, l, h, bbL, store);
+    }
+
+    /** The family table of one record, named like its annotation table. */
+    private void SavingFamilyTable(int n, boolean fst) throws IOException {
+        SavingFamilyTableLong(filePath + "_" + (n + 1), sname[n], longRows(), new SeqStore(new String[]{seq[n]}), (long) gapslen, fst);
+    }
+
+    private void SavingFamilyTableLong(String base, String title, ArrayList<long[]> rows, SeqStore store, long gapBp, boolean fst)
+            throws IOException {
+        List<FamilyTable.Row> table = new FamilyTable(store, refclust, refsname, gapBp, fst).write(base, rows);
+        if (landscapeCopies >= 0) {
+            long t0 = System.nanoTime();
+            System.out.println("Measuring the divergence of the copies...");
+            new RepeatLandscape(store.length() - gapBp).write(base, title, table,
+                    new RepeatDivergence(store, landscapeCopies, fst).families(rows));
+            System.out.println("Divergence time taken: " + (System.nanoTime() - t0) / 1_000_000_000 + " seconds\n");
+        }
+    }
+
+    /** The -sensitive step: the clusters with the old copies that their consensuses find. */
+    private ArrayList<long[]> searchFamilies(SeqStore store, ArrayList<long[]> rows, boolean fst) {
+        long t0 = System.nanoTime();
+        System.out.println("\nSearching for old copies with the consensuses of the families...");
+        FamilySearch search = new FamilySearch(store, minlenseq, fst);
+        ArrayList<long[]> found = search.extend(rows);
+        foundBp = search.addedBp();
+        System.out.println("Added to the repeats: " + foundBp + " bp; blocks: " + (search.addedBlocks() < 0 ? "" : "+") + search.addedBlocks());
+        System.out.println("Search time taken: " + (System.nanoTime() - t0) / 1_000_000_000 + " seconds");
+        return found;
+    }
+
+    /** The same for record {@code i} of a single-file run, whose clusters and coverage it replaces. */
+    private void SearchingFamilies(int i, int l, boolean fst) {
+        ArrayList<long[]> found = searchFamilies(new SeqStore(new String[]{seq[i]}), longRows(), fst);
+        bb = localRows(found, 0, l);
+        repeatslen += percent(foundBp, l - gapslen);
+        System.out.println("Sequence coverage by repeats=" + String.format(Locale.ROOT, "%.2f", repeatslen) + "%\n");
+    }
+
+    /** The repeat blocks of an annotation table by position, start and length, without the STRs. */
+    private static long[] longBlocksOf(List<long[]> rows) {
+        ArrayList<long[]> all = new ArrayList<>();
+        for (long[] z : rows.subList(1, rows.size())) {
+            for (int j = 0; j + 1 < z.length; j += 2) {
+                all.add(new long[]{z[j], Math.abs(z[j + 1])});
+            }
+        }
+        all.sort(Comparator.comparingLong(b -> b[0]));
+        return all.stream().flatMapToLong(Arrays::stream).toArray();
+    }
+
+    private static int[] blocksOf(ArrayList<int[]> rows) {
+        List<long[]> all = rows.stream().map(z -> Arrays.stream(z).asLongStream().toArray()).toList();
+        return Arrays.stream(longBlocksOf(all)).mapToInt(v -> (int) v).toArray();
+    }
+
+    private static long lengthOf(int[] blocks) {
+        long bp = 0;
+        for (int j = 1; j < blocks.length; j += 2) {
+            bp += blocks[j];
+        }
+        return bp;
+    }
+
+    /** The clusters of the current record with long coordinates. */
+    private ArrayList<long[]> longRows() {
+        ArrayList<long[]> rows = new ArrayList<>(bb.size());
+        for (int[] z : bb) {
+            rows.add(Arrays.stream(z).asLongStream().toArray());
+        }
+        return rows;
     }
 
     /** The -msa output of one record: aligned families and consensus, named like its table. */
@@ -958,11 +1146,7 @@ public final class TotalRepeatsSearching {
         if (msaCopies < 0) {
             return;
         }
-        ArrayList<long[]> rows = new ArrayList<>(bb.size());
-        for (int[] z : bb) {
-            rows.add(Arrays.stream(z).asLongStream().toArray());
-        }
-        SavingFamiliesLong(filePath + "_" + (n + 1), rows, new SeqStore(new String[]{seq[n]}),
+        SavingFamiliesLong(filePath + "_" + (n + 1), longRows(), new SeqStore(new String[]{seq[n]}),
                 new String[]{sname[n]}, fst);
     }
 
@@ -1033,7 +1217,14 @@ public final class TotalRepeatsSearching {
     private boolean SSRdetection = true;
     private boolean MaskOnly;
     private Supplier<RepeatMasker> maskers = MaskingSequence::new;
+    private boolean pairwise;           // -amask
+    private boolean between;            // -homology=between
+    private boolean sensitive;          // -sensitive
+    private long foundBp;               // bases that step added
+    private boolean writeGff3;          // -gff3
+    private boolean writeBed;           // -bed
     private int msaCopies = -1;         // -msa: copies aligned per family; -1 = off, 0 = all
+    private int landscapeCopies = -1;   // -landscape: copies aligned per family; -1 = off, 0 = all
     private int clusterMode = SequencesClustering.MODE_PROFILE;   // the default; see SequencesClustering
     private String filePath;
     private String ReportFilePath;

@@ -28,6 +28,19 @@ public class MaskingPairwiseAlignmentSequence implements RepeatMasker {
 
     private long gapsLen = 0;
     private long repeatsLen = 0;
+    private final int[] group;
+
+    public MaskingPairwiseAlignmentSequence() {
+        this(null);
+    }
+
+    /**
+     * @param group the group of every sequence of {@link #maskCombined}, numbered from 0 in ascending
+     * order; only copies in two groups are compared. Null: any two copies are
+     */
+    MaskingPairwiseAlignmentSequence(int[] group) {
+        this.group = group;
+    }
 
     /** Whether {@link #maskCombined} can take sequences of this total length: they share one array. */
     static boolean fits(long totalLength, int sequences) {
@@ -60,10 +73,12 @@ public class MaskingPairwiseAlignmentSequence implements RepeatMasker {
         // EDGE seq0 EDGE seq1 EDGE ...; str marks the STR bases in the same coordinates
         final byte[] b = new byte[(int) total + seqs.length + 1];
         final boolean[] str = new boolean[b.length];
+        final int[] begin = new int[seqs.length];
         b[0] = EDGE;
         gapsLen = 0;
         int at = 1;
         for (int c = 0; c < seqs.length; c++) {
+            begin[c] = at;
             for (int s = 0; s < strBlocks[c].length; s += 2) {
                 Arrays.fill(str, at + strBlocks[c][s], at + strBlocks[c][s] + strBlocks[c][s + 1], true);
             }
@@ -77,7 +92,7 @@ public class MaskingPairwiseAlignmentSequence implements RepeatMasker {
         }
 
         final boolean[] masked = new boolean[b.length];
-        maskPairs(b, str, masked, kmer, minLenSeq);
+        maskPairs(b, str, masked, kmer, minLenSeq, begin, group);
 
         repeatsLen = 0;
         Blocks blocks = new Blocks();
@@ -129,7 +144,7 @@ public class MaskingPairwiseAlignmentSequence implements RepeatMasker {
     }
 
     /** Masks every pair of similar stretches around the occurrences of a repeated k-mer. */
-    private static void maskPairs(byte[] b, boolean[] str, boolean[] masked, int kmer, int minLen) {
+    private static void maskPairs(byte[] b, boolean[] str, boolean[] masked, int kmer, int minLen, int[] begin, int[] group) {
         LongCountSet counts = LongCountSet.withExpectedKeys(Math.min(b.length, 1L << (2 * kmer)));
         // an occurrence within an STR is no seed: its bases belong to no block
         scan(b, kmer, (p, code, strand) -> {
@@ -170,7 +185,7 @@ public class MaskingPairwiseAlignmentSequence implements RepeatMasker {
             }
         });
 
-        Pairs pairs = new Pairs(b, masked, kmer, minLen);
+        Pairs pairs = new Pairs(b, masked, kmer, minLen, begin, group);
         for (int id = 1; id + 1 < first.length; id++) {
             pairs.compare(site, first[id], first[id + 1]);
         }
@@ -184,25 +199,49 @@ public class MaskingPairwiseAlignmentSequence implements RepeatMasker {
         private final boolean[] masked;
         private final int kmer;
         private final int minLen;
+        private final int[] begin;              // of every sequence, for its group
+        private final int[] group;
 
-        Pairs(byte[] b, boolean[] masked, int kmer, int minLen) {
+        Pairs(byte[] b, boolean[] masked, int kmer, int minLen, int[] begin, int[] group) {
             this.b = b;
             this.masked = masked;
             this.kmer = kmer;
             this.minLen = minLen;
+            this.begin = begin;
+            this.group = group;
         }
 
-        /** Compares every occurrence of one k-mer with the others until one of them masks it. */
+        private int groupOf(int site) {
+            final int c = Arrays.binarySearch(begin, start(site));
+            return group[c < 0 ? -c - 2 : c];
+        }
+
+        /** Compares every occurrence of one k-mer with the others, or those of other groups, until one of them masks it. */
         void compare(int[] site, int from, int to) {
+            if (group != null && groupOf(site[from]) == groupOf(site[to - 1])) {
+                return;                             // the sites ascend, and so do the groups
+            }
             boolean palindrome = isPalindrome(start(site[from]));
+            int own = from, ownEnd = from;          // the sites in the group of site i, which are skipped
             for (int i = from; i < to; i++) {
+                if (group != null && i == ownEnd) {
+                    own = i;
+                    final int g = groupOf(site[i]);
+                    while (ownEnd < to && groupOf(site[ownEnd]) == g) {
+                        ownEnd++;
+                    }
+                }
                 int p = start(site[i]);
                 if (isMasked(p)) {
                     continue;
                 }
-                boolean done = palindrome && maskPair(p, p, true);
+                boolean done = palindrome && group == null && maskPair(p, p, true);
                 for (int n = 1; n < to - from && !done; n++) {
                     int j = i + n < to ? i + n : i + n - (to - from);
+                    if (j >= own && j < ownEnd) {
+                        n += ownEnd - 1 - j;        // to the first one after them
+                        continue;
+                    }
                     int q = start(site[j]);
                     if (j < i && !isMasked(q)) {
                         continue;                   // was compared with this one, without success
