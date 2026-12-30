@@ -14,6 +14,8 @@ final class FamilySearchTest {
         assignment();
         oldCopies();
         chance();
+        optimal();
+        library();
     }
 
     /** Blocks taking alignments, on a sequence of two records of 1000 bases. */
@@ -123,6 +125,150 @@ final class FamilySearchTest {
         TestRunner.ok("the same on one thread", Arrays.equals(z, one.get(2)));
         TestRunner.eq("no families, nothing to search", 0,
                 new FamilySearch(store, 80, true).search(new byte[3][], List.of(new long[0], new long[0], new long[0])).size());
+    }
+
+    /** The score of what is found is that of the best local alignment, computed cell by cell. */
+    private static void optimal() {
+        Random rnd = new Random(15);
+        int bad = 0;
+        int found = 0;
+        int turned = 0;
+        for (int t = 0; t < 60; t++) {
+            String element = random(rnd, 100 + rnd.nextInt(300));
+            StringBuilder copy = new StringBuilder(mutate(rnd, element, 0.12));
+            for (int i = rnd.nextInt(4); i > 0; i--) {
+                int at = 20 + rnd.nextInt(60);
+                switch (rnd.nextInt(3)) {
+                    case 0 -> copy.setCharAt(at, 'n');
+                    case 1 -> copy.deleteCharAt(at);
+                    default -> copy.insert(at, random(rnd, 1 + rnd.nextInt(4)));
+                }
+            }
+            boolean minus = rnd.nextBoolean();
+            String text = random(rnd, rnd.nextInt(80)) + (minus ? Dna.ComplementDNA(copy.toString()) : copy) + random(rnd, rnd.nextInt(80));
+            byte[] consensus = FamilyAligner.encode(element);
+            int top = 0;
+            boolean strand = minus;
+            for (FamilySearch.Hit h : new FamilySearch(new SeqStore(new String[]{text}), 80, false)
+                    .search(new byte[][]{null, null, consensus}, List.of())) {
+                strand = h.score() > top ? h.minus() : strand;
+                top = Math.max(top, h.score());
+            }
+            turned += strand == minus ? 0 : 1;
+            byte[] q = FamilyAligner.encode(minus ? Dna.ComplementDNA(text) : text);
+            found += top > 0 ? 1 : 0;
+            bad += top > 0 && top != best(q, consensus) ? 1 : 0;
+        }
+        TestRunner.eq("the copies are found", 60, found);
+        TestRunner.eq("with the score of the best alignment", 0, bad);
+        TestRunner.eq("on the right strand", 0, turned);
+    }
+
+    /** Best local alignment with the scores of the search: 5, -3 for a transition or an unknown base, -7; gaps 17 and 4. */
+    private static int best(byte[] a, byte[] b) {
+        int[][][] m = new int[3][a.length + 1][b.length + 1];
+        int top = 0;
+        for (int i = 0; i <= a.length; i++) {
+            for (int j = 0; j <= b.length; j++) {
+                m[1][i][j] = i == 0 ? -1000 : Math.max(m[0][i - 1][j] - 17, m[1][i - 1][j] - 4);
+                m[2][i][j] = j == 0 ? -1000 : Math.max(m[0][i][j - 1] - 17, m[2][i][j - 1] - 4);
+                int pair = 0;
+                if (i > 0 && j > 0) {
+                    int x = a[i - 1];
+                    int y = b[j - 1];
+                    pair = m[0][i - 1][j - 1] + (x > 3 || y > 3 ? -3 : x == y ? 5 : (x + y) % 2 == 0 ? -3 : -7);
+                }
+                m[0][i][j] = Math.max(Math.max(0, pair), Math.max(m[1][i][j], m[2][i][j]));
+                top = Math.max(top, m[0][i][j]);
+            }
+        }
+        return top;
+    }
+
+    /** Elements of a library: they join the family they are like, or make a new one, or leave nothing behind. */
+    private static void library() {
+        Random rnd = new Random(14);
+        String family = random(rnd, 600);
+        String lost = random(rnd, 500);
+        String single = random(rnd, 400);
+        String longer = random(rnd, 900);
+        StringBuilder g = new StringBuilder();
+        List<long[]> copies = new ArrayList<>();                 // {start, length, element, strand}
+        for (int i = 0; i < 24; i++) {
+            String e = (i % 2 == 0) ? family : lost;
+            int from = (i == 3) ? 0 : i % 4 * 20;                 // the longest copy of 'lost' is on the other strand
+            String copy = mutate(rnd, e, 0.18).substring(from);
+            boolean minus = i % 3 == 0;
+            g.append(random(rnd, 600));
+            copies.add(new long[]{g.length(), copy.length(), i % 2, minus ? -1 : 1});
+            g.append(minus ? Dna.ComplementDNA(copy) : copy);
+        }
+        g.append(random(rnd, 600));
+        long at = g.length();
+        g.append(mutate(rnd, single, 0.1)).append(random(rnd, 600));
+        long composite = g.length();
+        g.append(longer).append(family, 0, 150).append(random(rnd, 600));
+        long again = g.length();
+        g.append(longer).append(family, 0, 150).append(random(rnd, 600));
+        SeqStore store = new SeqStore(new String[]{g.toString()});
+
+        // the first two copies of 'family' are known, and two blocks in which it is the lesser part
+        long[] known = {copies.get(0)[0], copies.get(0)[1], copies.get(4)[0], -copies.get(4)[1]};
+        List<long[]> rows = List.of(new long[0], new long[0], new long[]{composite, 1050, again, 1050}, known);
+        byte[][] elements = {FamilyAligner.encode(random(rnd, 700)), FamilyAligner.encode(lost), FamilyAligner.encode("acgt"),
+            FamilyAligner.encode(Dna.ComplementDNA(family)), FamilyAligner.encode(random(rnd, 300)), FamilyAligner.encode(single.toUpperCase())};
+        FamilySearch search = new FamilySearch(store, 80, true);
+        List<long[]> found = search.extend(rows, elements, new int[]{0, 0, 0, 0, 0});
+        TestRunner.eq("an element with copies makes a family, one without does not", 6, found.size());
+        TestRunner.eq("names by ClusterID", new int[]{0, 0, 0, 0, 4, 2, 6}, search.names());
+        TestRunner.eq("the family gets the copies its element finds", 12, right(found.get(3), copies, 0));
+        TestRunner.eq("the new family gets its copies on both strands", 12, right(found.get(4), copies, 1));
+        TestRunner.eq("one copy is enough", 1, found.get(5).length / 2);
+        TestRunner.ok("at its place", Math.abs(found.get(5)[0] - at) < 10 && Math.abs(found.get(5)[1] - 400) < 20);
+        TestRunner.eq("a block with a lesser part of the element is not its family", 2, found.get(2).length / 2);
+        TestRunner.eq("nothing is missing in the count", bases(found.subList(2, 6)) - bases(rows.subList(2, 4)), search.addedBp());
+
+        FamilySearch named = new FamilySearch(store, 80, false);
+        List<long[]> same = named.extend(rows, elements, new int[]{0, 0, 0, 0, 5});
+        TestRunner.eq("a name that is known stays", new int[]{0, 0, 0, 0, 5, 2, 6}, named.names());
+        TestRunner.eq("the same on one thread", Arrays.deepToString(found.toArray()), Arrays.deepToString(same.toArray()));
+
+        FamilySearch alone = new FamilySearch(store, 80, true);
+        List<long[]> only = alone.extend(List.of(new long[0]), elements, new int[0]);
+        TestRunner.eq("a library without any family", 5, only.size());
+        TestRunner.eq("and its names", new int[]{0, 0, 0, 2, 4, 6}, alone.names());
+        TestRunner.eq("all copies are found", 24, right(only.get(2), copies, 1) + right(only.get(3), copies, 0));
+
+        FamilySearch without = new FamilySearch(store, 80, true);
+        TestRunner.eq("an empty library changes nothing", Arrays.deepToString(new FamilySearch(store, 80, true).extend(rows).toArray()),
+                Arrays.deepToString(without.extend(rows, new byte[0][], new int[]{0, 0, 0, 7, 0}).toArray()));
+        TestRunner.eq("nor the names", new int[]{0, 0, 0, 7, 0}, without.names());
+    }
+
+    /** The copies of an element of which a row covers nine tenths, all on the right strand to one another. */
+    private static int right(long[] z, List<long[]> copies, int element) {
+        int same = 0;
+        int other = 0;
+        for (long[] c : copies) {
+            for (int j = 0; c[2] == element && j < z.length; j += 2) {
+                long both = Math.min(c[0] + c[1], z[j] + Math.abs(z[j + 1])) - Math.max(c[0], z[j]);
+                if (both >= 0.9 * c[1]) {
+                    same += (z[j + 1] < 0) == (c[3] < 0) ? 1 : 0;
+                    other += (z[j + 1] < 0) == (c[3] < 0) ? 0 : 1;
+                }
+            }
+        }
+        return Math.max(same, other);
+    }
+
+    private static long bases(List<long[]> rows) {
+        long bp = 0;
+        for (long[] z : rows) {
+            for (int j = 1; j < z.length; j += 2) {
+                bp += Math.abs(z[j]);
+            }
+        }
+        return bp;
     }
 
     /** Unrelated sequence, also simple sequence like that of a family, gives no alignments. */

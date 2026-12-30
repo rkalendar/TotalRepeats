@@ -3,10 +3,13 @@ import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
+import java.util.Set;
+import java.util.TreeSet;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 /**
@@ -43,6 +46,8 @@ final class CliTest {
             languages(tmp);
             landscape(tmp);
             sensitive(tmp);
+            splitting(tmp);
+            libraryElements(tmp);
             homology(tmp);
             between(tmp);
             combinedNames(tmp);
@@ -558,6 +563,141 @@ final class CliTest {
         }
         TestRunner.ok("-sensitive without families warns", runMain(dir.resolve("a.fa").toString(), "-maskonly", "-sensitive",
                 "-out=" + Files.createDirectories(tmp.resolve("sens_none"))).contains("-sensitive has no effect"));
+    }
+
+    /** -sensitive with -lib: the elements of the library are found and named, and a tab in a name does no harm. */
+    private static void libraryElements(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("lib_in"));
+        Random rnd = new Random(47);
+        String[] element = {randomDna(rnd, 700), randomDna(rnd, 500), randomDna(rnd, 600)};
+        for (String f : new String[]{"a", "b"}) {
+            StringBuilder sb = new StringBuilder();
+            for (int c = 0; c < 12; c++) {               // the first is a repeat in any case, the second is too old, the third absent
+                sb.append(randomDna(rnd, 500)).append(mutate(rnd, element[c % 2], c % 2 == 0 ? 0.02 : 0.24));
+            }
+            Files.writeString(dir.resolve(f + ".fa"), ">" + f + "\n" + sb + randomDna(rnd, 500) + "\n", UTF_8);
+        }
+        Path lib = tmp.resolve("library.ref");
+        Files.writeString(lib, ">none\tDNA\n" + element[2] + "\n>old\tLINE\tany\n" + element[1] + "\n>young\n" + element[0] + "\n", UTF_8);
+        Path masks = Files.createDirectories(tmp.resolve("lib_masks"));
+        for (String mode : new String[]{"-vector", "-joint", "-collate", "-readmask", "-combinemask", "-split"}) {
+            boolean read = mode.endsWith("mask");
+            boolean single = mode.equals("-vector") || mode.equals("-readmask") || mode.equals("-split");
+            Path in = read ? masks : dir;
+            Path plain = Files.createDirectories(tmp.resolve("lib_plain" + mode));
+            Path out = Files.createDirectories(tmp.resolve("lib_out" + mode));
+            runMain(in.toString(), mode, "-lib=" + lib, "-out=" + plain);
+            runMain(in.toString(), mode, "-sensitive", "-gff3", "-msa", "-landscape", "-lib=" + lib, "-out=" + out);
+            boolean columns = true;
+            boolean before = false;
+            int old = 0;
+            int young = 0;
+            for (String f : new String[]{"a.fa", "b.fa"}) {
+                String table = f + (read ? ".msk" : "") + (single ? "_1.gff" : ".gff");
+                for (String r : rowsOf(plain.resolve(table))) {
+                    before |= r.contains("old");
+                }
+                for (String r : rowsOf(out.resolve(table))) {
+                    if (r.isEmpty() || r.startsWith("Seqid")) {
+                        continue;
+                    }
+                    String[] c = r.split("\t", -1);
+                    columns &= c.length == 8;
+                    old += c[1].equals("2:old LINE any") && Integer.parseInt(c[5]) > 350 ? 1 : 0;
+                    young += c[1].equals("3:young") && Integer.parseInt(c[5]) > 600 ? 1 : 0;
+                    columns &= !c[1].startsWith("1:");
+                }
+                columns &= Math.abs(coverage(out.resolve(table))[1] - 100.0 * count(covered(out.resolve(table), 13_700)) / 13_700) < 0.0051;
+                if (mode.equals("-vector")) {
+                    Files.copy(plain.resolve(f + ".msk"), masks.resolve(f + ".msk"));
+                }
+            }
+            TestRunner.ok("the names do not shift the columns, and the coverage agrees " + mode, columns);
+            TestRunner.ok("old copies are found by the library alone " + mode + ": " + old, !before && old >= 11);
+            TestRunner.eq("the others stay in their family " + mode, 12, young);
+        }
+
+        // one copy in a sequence without repeats
+        Path one = tmp.resolve("lib_one.fa");
+        Files.writeString(one, ">one\n" + randomDna(rnd, 3000) + element[2] + randomDna(rnd, 3000) + "\n", UTF_8);
+        Path out = Files.createDirectories(tmp.resolve("lib_one"));
+        runMain(one.toString(), "-sensitive", "-landscape", "-msa", "-lib=" + lib, "-out=" + out);
+        List<String> rows = rowsOf(out.resolve("lib_one.fa_1.gff")).stream().filter(r -> r.contains("1:none DNA")).toList();
+        TestRunner.eq("a single copy in a sequence without repeats", 1, rows.size());
+        TestRunner.eq("the elements leave a mask", 600, String.join("", Files.readAllLines(out.resolve("lib_one.fa.msk"), UTF_8).stream()
+                .filter(l -> !l.startsWith(">")).toList()).chars().filter(Character::isLowerCase).count() / 10 * 10);
+    }
+
+    private static int count(boolean[] in) {
+        int n = 0;
+        for (boolean b : in) {
+            n += b ? 1 : 0;
+        }
+        return n;
+    }
+
+    /** -split: two elements side by side come into different families, and the mask and the coverage stay as they are. */
+    private static void splitting(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("split_in"));
+        Random rnd = new Random(43);
+        String frequent = randomDna(rnd, 400);
+        String rare = randomDna(rnd, 700);
+        for (String f : new String[]{"a", "b"}) {
+            StringBuilder sb = new StringBuilder();
+            for (int c = 0; c < 40; c++) {
+                sb.append(randomDna(rnd, 200)).append(c % 20 == 0 ? rare : "").append(c == 20 ? randomDna(rnd, 200) : "").append(frequent);
+            }
+            Files.writeString(dir.resolve(f + ".fa"), ">" + f + "\n" + sb + randomDna(rnd, 200) + "\n", UTF_8);
+        }
+        Path masks = Files.createDirectories(tmp.resolve("split_masks"));
+        for (String mode : new String[]{"-vector", "-joint", "-collate", "-readmask", "-combinemask", "-normal"}) {
+            boolean read = mode.endsWith("mask");
+            boolean single = mode.equals("-vector") || mode.equals("-readmask") || mode.equals("-normal");
+            Path in = read ? masks : dir;
+            Path plain = Files.createDirectories(tmp.resolve("split_plain" + mode));
+            Path out = Files.createDirectories(tmp.resolve("split_out" + mode));
+            runMain(in.toString(), mode, "-out=" + plain);
+            String log = runMain(in.toString(), mode, "-split", "-msa", "-landscape", "-out=" + out);
+            boolean mixed = false;
+            boolean apart = true;
+            boolean same = true;
+            for (String f : new String[]{"a.fa", "b.fa"}) {
+                String table = f + (read ? ".msk" : "") + (single ? "_1.gff" : ".gff");
+                String sequence = Files.readString(dir.resolve(f), UTF_8).split("\n")[1];
+                mixed |= families(plain.resolve(table), sequence, rare).equals(families(plain.resolve(table), sequence, frequent));
+                apart &= families(out.resolve(table), sequence, rare).size() == 1 && families(out.resolve(table), sequence, frequent).size() == 1
+                        && !families(out.resolve(table), sequence, rare).equals(families(out.resolve(table), sequence, frequent));
+                same &= Arrays.equals(covered(plain.resolve(table), sequence.length()), covered(out.resolve(table), sequence.length()));
+                same &= coverage(plain.resolve(table))[1] == coverage(out.resolve(table))[1];
+                if (!read) {
+                    same &= Files.mismatch(plain.resolve(f + ".msk"), out.resolve(f + ".msk")) == -1;
+                    if (mode.equals("-vector")) {
+                        Files.copy(plain.resolve(f + ".msk"), masks.resolve(f + ".msk"));
+                    }
+                }
+            }
+            TestRunner.ok("one family for both elements without the option " + mode, mixed);
+            TestRunner.ok("each element in its own family " + mode, apart);
+            TestRunner.ok("the mask, the repeats and the coverage stay " + mode, same);
+            TestRunner.ok("the option is known " + mode, log.contains("Blocks of different elements split") && !log.contains("unrecognized option"));
+        }
+        TestRunner.ok("-split without families warns", runMain(dir.resolve("a.fa").toString(), "-maskonly", "-split",
+                "-out=" + Files.createDirectories(tmp.resolve("split_none"))).contains("-split has no effect"));
+    }
+
+    /** The ClusterIDs that hold the middles of the copies of an element. */
+    private static Set<String> families(Path table, String sequence, String element) throws Exception {
+        Set<String> ids = new TreeSet<>();
+        for (int at = sequence.indexOf(element); at >= 0; at = sequence.indexOf(element, at + 1)) {
+            int middle = at + element.length() / 2 + 1;
+            for (String r : rowsOf(table)) {
+                String[] c = r.split("\t");
+                if (c.length > 6 && !c[0].equals("Seqid") && !c[1].equals("STR") && Integer.parseInt(c[3]) <= middle && middle <= Integer.parseInt(c[4])) {
+                    ids.add(c[2]);
+                }
+            }
+        }
+        return ids;
     }
 
     /** The bases in the repeat blocks of an annotation table; a base in two blocks fails the test. */

@@ -15,6 +15,7 @@ final class FamilyAlignerTest {
     static void run() {
         TestRunner.suite("FamilyAligner");
         optimal();
+        firstOfEqual();
         anchored();
         significance();
         stacking();
@@ -48,6 +49,33 @@ final class FamilyAlignerTest {
         }
         TestRunner.eq("300 random pairs: score is the brute-force optimum", 0, bad);
         TestRunner.ok("most of them do align", aligned > 250);
+    }
+
+    /** Of equal alignments the one that ends first in the copy, then in the seed; unknown bases match nothing. */
+    private static void firstOfEqual() {
+        Random rnd = new Random(5);
+        String e = dna(rnd, 90);
+        String t = dna(rnd, 30);
+        FamilyAligner al = new FamilyAligner(FamilyAligner.encode(e + t + e));
+        FamilyAligner.Alignment r = al.align(FamilyAligner.encode(e));
+        TestRunner.eq("a seed with the element twice: the first one", 0, r.seedStart());
+        r = new FamilyAligner(FamilyAligner.encode(e)).align(FamilyAligner.encode(e + t + e));
+        TestRunner.eq("a copy with the element twice: the first one", 0, r.copyStart());
+
+        String n = e.substring(0, 40) + "nnnn" + e.substring(44);
+        r = new FamilyAligner(FamilyAligner.encode(n)).align(FamilyAligner.encode(n));
+        TestRunner.eq("unknown bases on both sides are no matches", 86 * FamilyAligner.MATCH + 4 * FamilyAligner.UNKNOWN, r.score());
+        TestRunner.eq("but do not end the alignment", 90, r.copyLength());
+
+        // a long gap on either side lies outside of a narrow band round the diagonal
+        String gap = dna(rnd, 60);
+        String left = dna(rnd, 120);
+        String right = dna(rnd, 120);
+        r = new FamilyAligner(FamilyAligner.encode(left + gap + right)).align(FamilyAligner.encode(left + right));
+        TestRunner.eq("a long gap in the copy", 240 * FamilyAligner.MATCH - FamilyAligner.GAP_FIRST - 59 * FamilyAligner.GAP_NEXT,
+                FamilyAligner.score(FamilyAligner.encode(left + right), r.copyStart(), FamilyAligner.encode(left + gap + right), r.seedStart(), r.ops()));
+        r = new FamilyAligner(FamilyAligner.encode(left + right)).align(FamilyAligner.encode(left + gap + right));
+        TestRunner.eq("a long gap in the seed", 300, r.copyLength());
     }
 
     private static void anchored() {

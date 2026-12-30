@@ -172,6 +172,7 @@ public final class TestRunner {
         guard("BrowserTracks", BrowserTracksTest::run);
         guard("RepeatDivergence", RepeatDivergenceTest::run);
         guard("FamilySearch", FamilySearchTest::run);
+        guard("BlockSplitter", BlockSplitterTest::run);
         guard("CLI", CliTest::run);
 
         long ms = (System.nanoTime() - t0) / 1_000_000;
