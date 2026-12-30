@@ -964,8 +964,16 @@ public final class TotalRepeatsSearching {
     /** The unclustered blocks and then the families, as {@link #familyRows} gives them; null without any block. */
     private long[][] clusters(SeqStore store, long[] blocks, boolean fst) {
         final BlockSplitter splitter = splitting ? new BlockSplitter(store, minlenseq, fst) : null;
-        final long[] pieces = splitting ? splitter.cut(blocks) : blocks;
+        long[] pieces = splitting ? splitter.cut(blocks) : blocks;
         SequencesClustering sc = new SequencesClustering(store, refseq, pieces, fst, clusterMode);
+        for (int pass = 0; splitting && pass < BlockSplitter.PASSES && sc.getClusterCount() > 0; pass++) {
+            final long[] finer = splitter.cut(pieces, familyRows(sc.getSequenceOffsets(), sc.getClusterIds(), sc.getClusterCount()));
+            if (finer.length == pieces.length) {
+                break;
+            }
+            pieces = finer;
+            sc = sc.again(pieces);
+        }
         refclust = sc.getReferenceIds(); // ID+1 for each cluster
         int ncl = sc.getClusterCount();
         if (ncl < 1) {
@@ -973,7 +981,7 @@ public final class TotalRepeatsSearching {
         }
         long[][] rows = familyRows(sc.getSequenceOffsets(), sc.getClusterIds(), ncl);
         if (splitting) {
-            rows = splitter.join(rows);
+            rows = present(splitter.join(rows, r -> r + 2 < refclust.length && refclust[r + 2] > 0));
             int now = 0;
             for (long[] z : rows) {
                 now += z.length / 2;
@@ -981,6 +989,22 @@ public final class TotalRepeatsSearching {
             System.out.println("Blocks of different elements split: " + (now - blocks.length / 2) + " more blocks");
         }
         return rows;
+    }
+
+    /** The rows without the families that lost all blocks; the names in refclust move along. The last row is empty anyway. */
+    private long[][] present(long[][] rows) {
+        int n = 1;
+        for (int r = 1; r < rows.length; r++) {
+            if (rows[r].length > 0 || r == rows.length - 1) {
+                rows[n] = rows[r];
+                if (r + 2 < refclust.length) {
+                    refclust[n + 2] = refclust[r + 2];
+                }
+                n++;
+            }
+        }
+        refclust = Arrays.copyOf(refclust, Math.min(refclust.length, n + 2));
+        return Arrays.copyOf(rows, Math.min(n, rows.length));
     }
 
     /**

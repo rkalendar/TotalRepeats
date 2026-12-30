@@ -385,7 +385,10 @@ public final class SequencesClustering {
     // ── Instance state ──────────────────────────────────────────────────────────
     private long[][] sequences;          // [i] = {globalOffset, length}, sorted by length desc
     private final int[] clusterIds;      // cluster assignment per sequence
-    private int[] refClusterIds;         // cluster → reference-sequence mapping
+    private int[] refClusterIds;         // cluster → reference-sequence mapping; null until it is asked for
+    private boolean byKmers;             // the measure in use: shared k-mers, or 4-mer composition
+    private final boolean parallel;
+    private final int mode;
     private int clusterCount;
     private final SeqStore store;        // segmented view over the combined data
     private final String[] referenceSeqs;
@@ -464,7 +467,15 @@ public final class SequencesClustering {
      */
     public SequencesClustering(SeqStore store, String[] refSeqs, long[] offsets,
             boolean useParallelClustering, int mode) {
+        this(store, refSeqs, offsets, useParallelClustering, mode, 0);
+    }
+
+    /** @param k length of the k-mers; 0 = by the median length of the blocks */
+    private SequencesClustering(SeqStore store, String[] refSeqs, long[] offsets,
+            boolean useParallelClustering, int mode, int k) {
         this.store = store;
+        this.parallel = useParallelClustering;
+        this.mode = mode;
 
         if (refSeqs != null) {
             this.referenceSeqs = refSeqs;
@@ -484,22 +495,15 @@ public final class SequencesClustering {
         this.sequences = parseAndSortByLengthDesc(offsets, numSeqs);
         this.clusterIds = new int[numSeqs];
 
-        this.containK = containmentK((int) sequences[numSeqs / 2][1]);   // k from the median block length
+        this.containK = (k > 0) ? k : containmentK((int) sequences[numSeqs / 2][1]);   // k from the median block length
         final boolean pairwise = mode == MODE_CONTAIN;
-        final int byKmers = onOwnThreads(useParallelClustering, () -> clusterContainment(numSeqs, pairwise));
-        if (byKmers > 0) {
-            this.clusterCount = byKmers;
+        final int count = onOwnThreads(useParallelClustering, () -> clusterContainment(numSeqs, pairwise));
+        this.byKmers = count > 0;
+        if (byKmers) {
+            this.clusterCount = count;
         } else {
             System.out.println("Too many k-mers in the repeats for one index: clustering by 4-mer composition instead (-contain keeps to k-mers, but is slow).");
             this.clusterCount = cluster(numSeqs, useParallelClustering);
-        }
-
-        if (numReferenceSeqs == 0) {
-            this.refClusterIds = new int[clusterCount];
-        } else if (byKmers > 0) {
-            this.refClusterIds = matchClustersToReferencesContainment(numSeqs, clusterCount);
-        } else {
-            this.refClusterIds = matchClustersToReferences(numSeqs, clusterCount);
         }
     }
 
@@ -512,12 +516,130 @@ public final class SequencesClustering {
         return clusterIds;
     }
 
+    /** For every cluster the number of its library entry, from 1; 0 if it has none. */
     public int[] getReferenceIds() {
+        if (refClusterIds == null) {
+            refClusterIds = (numReferenceSeqs == 0) ? new int[clusterCount]
+                    : byKmers ? matchClustersToReferencesContainment(clusterCount)
+                    : matchClustersToReferences(clusterIds.length, clusterCount);
+        }
         return refClusterIds;
     }
 
     public long[][] getSequenceOffsets() {
         return sequences;
+    }
+
+    // ── Clustering after some blocks were cut ───────────────────────────────────
+    /** The clusters put together by {@link #again}. */
+    private SequencesClustering(SequencesClustering former, long[][] sequences, int[] clusterIds, int clusterCount, boolean byKmers) {
+        this.store = former.store;
+        this.referenceSeqs = former.referenceSeqs;
+        this.numReferenceSeqs = former.numReferenceSeqs;
+        this.parallel = former.parallel;
+        this.mode = former.mode;
+        this.containK = former.containK;
+        this.sequences = sequences;
+        this.clusterIds = clusterIds;
+        this.clusterCount = clusterCount;
+        this.byKmers = byKmers;
+    }
+
+    /**
+     * The clusters after some blocks were cut into pieces. Whether a seed takes a block depends on
+     * these two alone, so only a part is clustered again: the pieces, the members of a cluster whose
+     * seed was cut, the unclustered blocks and the seeds. The other members stay with their seed;
+     * when a longer block takes the seed, they come along.
+     *
+     * <p>The clusters are nearly those of all blocks clustered anew. They differ where a piece that
+     * becomes a seed would take members of other clusters, and where a member that came along with
+     * its seed would become a seed itself.
+     *
+     * @param offsets all blocks and pieces, by ascending offset
+     */
+    SequencesClustering again(long[] offsets) {
+        cFwd = null;                                             // made for the former blocks, and large
+        fwdIdx = fwdVal = revIdx = revVal = null;
+
+        final int n = clusterIds.length, now = offsets.length / 2;
+        final long[] start = new long[now];
+        Arrays.setAll(start, i -> offsets[2 * i]);
+        final boolean[] whole = new boolean[n], former = new boolean[now];
+        final int[] seed = new int[clusterCount];
+        Arrays.fill(seed, -1);
+        for (int i = 0; i < n; i++) {
+            final int at = Arrays.binarySearch(start, sequences[i][0]);
+            whole[i] = at >= 0 && offsets[2 * at + 1] == sequences[i][1];
+            if (whole[i]) {
+                former[at] = true;
+            }
+            final int id = Math.abs(clusterIds[i]);
+            if (id > 0 && seed[id] < 0) {
+                seed[id] = i;                                    // the longest one comes first
+            }
+        }
+
+        final long[] some = new long[offsets.length];
+        int m = 0;
+        for (int i = 0; i < now; i++) {
+            if (!former[i]) {
+                some[m++] = offsets[2 * i];
+                some[m++] = offsets[2 * i + 1];
+            }
+        }
+        final boolean[] stays = new boolean[n];
+        final Map<Long, Integer> cluster = new HashMap<>();      // of the seeds that keep members, by their offset
+        for (int i = 0; i < n; i++) {
+            final int id = Math.abs(clusterIds[i]);
+            stays[i] = whole[i] && id > 0 && seed[id] != i && whole[seed[id]];
+            if (stays[i]) {
+                cluster.put(sequences[seed[id]][0], id);
+            } else if (whole[i]) {
+                some[m++] = sequences[i][0];
+                some[m++] = sequences[i][1];
+            }
+        }
+
+        final SequencesClustering part = new SequencesClustering(store, referenceSeqs, Arrays.copyOf(some, m), parallel, mode, containK);
+        final int[] becomes = new int[clusterCount];             // the cluster that the seed is in now, and its strand there
+        int ids = Math.max(3, part.clusterCount);
+        final long[][] all = new long[now][];                    // offset, length, signed cluster
+        int a = 0;
+        for (int i = 0; i < part.clusterIds.length; i++) {
+            final long[] b = part.sequences[i];
+            final Integer id = cluster.get(b[0]);
+            int is = part.clusterIds[i];
+            if (id != null) {
+                is = (is == 0) ? ids++ : is;
+                becomes[id] = is;
+            }
+            all[a++] = new long[]{b[0], b[1], is};
+        }
+        for (int i = 0; i < n; i++) {
+            if (stays[i]) {
+                final int is = becomes[Math.abs(clusterIds[i])];
+                all[a++] = new long[]{sequences[i][0], sequences[i][1], (clusterIds[i] < 0) ? -is : is};
+            }
+        }
+
+        // Numbers without gaps, by the longest block, which is on the forward strand.
+        Arrays.sort(all, Comparator.comparingLong((long[] b) -> -b[1]).thenComparingLong(b -> b[0]));
+        final int[] number = new int[ids];
+        final long[][] blocks = new long[now][];
+        final int[] numbers = new int[now];
+        int last = 2;
+        for (int i = 0; i < now; i++) {
+            final int is = (int) all[i][2], id = Math.abs(is);
+            blocks[i] = new long[]{all[i][0], all[i][1]};
+            if (id > 0) {
+                if (number[id] == 0) {
+                    last++;
+                    number[id] = (is < 0) ? -last : last;
+                }
+                numbers[i] = (is < 0) ? -number[id] : number[id];
+            }
+        }
+        return new SequencesClustering(this, blocks, numbers, last + 1, part.byKmers);
     }
 
     // ── Parsing ─────────────────────────────────────────────────────────────────
@@ -1533,57 +1655,92 @@ public final class SequencesClustering {
     }
 
     // ── Reference matching ──────────────────────────────────────────────────────
+    /** Members of a cluster that vote for its name; of more members, so many spread over all of them. */
+    private static final int VOTERS = 1000;
+    /** One of so many bases of a cluster must be like a library entry: a few stray members give no name. */
+    private static final int NAMED_SHARE = 50;
+
     /**
-     * Annotates each cluster with the best reference of its longest member that
-     * matches any. Members are
-     * grouped by cluster in a single pass (only positive ids — i.e. seeds and
-     * forward members — exactly as the original, which compared {@code clusterIds[i] ==
-     * clusterId}), and each member is matched using the forward vector already
-     * built during clustering rather than recomputing it from the store.
+     * Names the clusters by a vote. Each member votes for the library entry it is most like, with as
+     * many votes as it has bases; the entry with most votes wins, on a tie the one that the longest
+     * member votes for. At least 2 % of the cluster must be like some entry. For this share a member
+     * counts for no more bases than the winner has: a long tandem array is not like the entry of its unit.
+     *
+     * @param entry the entry that a block is most like, or -1
+     * @return for every cluster the number of its entry, from 1; 0 if it has none
      */
+    private int[] vote(int numClusters, IntUnaryOperator entry) {
+        final int[] first = new int[numClusters + 1];            // first[c] .. first[c + 1] of members are cluster c, longest first
+        for (int id : clusterIds) {
+            if (id != 0) {
+                first[Math.abs(id) + 1]++;
+            }
+        }
+        for (int c = 0; c < numClusters; c++) {
+            first[c + 1] += first[c];
+        }
+        final int[] members = new int[first[numClusters]], at = first.clone();
+        for (int i = 0; i < clusterIds.length; i++) {
+            if (clusterIds[i] != 0) {
+                members[at[Math.abs(clusterIds[i])]++] = i;
+            }
+        }
+        final int[] from = new int[numClusters + 1];             // the same for the voters
+        for (int c = 0; c < numClusters; c++) {
+            from[c + 1] = from[c] + Math.min(VOTERS, first[c + 1] - first[c]);
+        }
+        final int[] voter = new int[from[numClusters]];
+        for (int c = 0; c < numClusters; c++) {
+            final int n = from[c + 1] - from[c];
+            for (int i = 0; i < n; i++) {
+                voter[from[c] + i] = members[first[c] + (int) ((long) i * (first[c + 1] - first[c]) / n)];
+            }
+        }
+        final int[] likes = new int[voter.length];
+        forEachInTurn(voter.length, i -> likes[i] = entry.applyAsInt(voter[i]));
+
+        final int[] name = new int[numClusters];
+        for (int c = 0; c < numClusters; c++) {
+            final Map<Integer, Long> votes = new HashMap<>();
+            for (int i = from[c]; i < from[c + 1]; i++) {
+                if (likes[i] >= 0) {
+                    votes.merge(likes[i], sequences[voter[i]][1], Long::sum);
+                }
+            }
+            long most = 0;
+            int winner = -1;
+            for (int i = from[c]; i < from[c + 1]; i++) {
+                if (likes[i] >= 0 && votes.get(likes[i]) > most) {
+                    most = votes.get(likes[i]);
+                    winner = likes[i];
+                }
+            }
+            if (winner < 0) {
+                continue;
+            }
+            long like = 0, all = 0;
+            for (int i = from[c]; i < from[c + 1]; i++) {
+                final long bases = Math.min(sequences[voter[i]][1], referenceSeqs[winner].length());
+                all += bases;
+                like += (likes[i] >= 0) ? bases : 0;
+            }
+            name[c] = (NAMED_SHARE * like >= all) ? winner + 1 : 0;
+        }
+        return name;
+    }
+
+    /** Names the clusters ({@link #vote}) by the 4-mer composition of their members. */
     private int[] matchClustersToReferences(int numSeqs, int numClusters) {
+        if (fwdIdx == null) {
+            buildKmerVectors(numSeqs);
+            calibrateProfileFloors(numSeqs);
+        }
         buildReferenceKmerVectors();
 
-        final int[] clusterToRef = new int[numClusters];
-
-        // Group positive members by cluster id (ascending index order within a cluster).
-        int[] cnt = new int[numClusters];
-        for (int i = 0; i < numSeqs; i++) {
-            int c = clusterIds[i];
-            if (c >= 3 && c < numClusters) {
-                cnt[c]++;
-            }
-        }
-        int[] memPtr = new int[numClusters + 1];
-        for (int c = 0; c < numClusters; c++) {
-            memPtr[c + 1] = memPtr[c] + cnt[c];
-        }
-        int[] members = new int[memPtr[numClusters]];
-        int[] fill = new int[numClusters];
-        for (int i = 0; i < numSeqs; i++) {
-            int c = clusterIds[i];
-            if (c >= 3 && c < numClusters) {
-                members[memPtr[c] + fill[c]++] = i;
-            }
-        }
-
-        IntStream.range(3, numClusters).parallel().forEach(clusterId -> {
-            int mStart = memPtr[clusterId], mEnd = memPtr[clusterId + 1];
-            for (int mi = mStart; mi < mEnd; mi++) {
-                int seq = members[mi];
-                int sFrom = fwdPtr[seq], sTo = fwdPtr[seq + 1];
-                if ((sTo - sFrom) < MIN_COSINE_NNZ) {
-                    continue;   // can't match anything
-                }
-                int matchedRef = findBestReference(seq, sFrom, sTo);
-                if (matchedRef >= 0) {
-                    clusterToRef[clusterId] = matchedRef + 1; // 1-indexed
-                    break;
-                }
-            }
+        return vote(numClusters, seq -> {
+            final int from = fwdPtr[seq], to = fwdPtr[seq + 1];
+            return (to - from < MIN_COSINE_NNZ) ? -1 : findBestReference(seq, from, to);
         });
-
-        return clusterToRef;
     }
 
     /**
@@ -2443,16 +2600,11 @@ public final class SequencesClustering {
     }
 
     /**
-     * Containment version of {@link #matchClustersToReferences}: annotates each
-     * cluster with the reference that holds most of the k-mers of its longest matching
-     * member; on a tie the shorter reference wins, then the earlier one. References become
-     * forward/reverse k-mer sets (short ones, length <= MIN_REF_LENGTH, are
-     * dropped to empty). Members are grouped by cluster exactly as the default
-     * matcher (positive ids, i.e. seeds and forward members), and the returned
-     * array keeps the same shape: {@code int[numClusters]}, slot clusterId holds
-     * refIndex+1 on a hit else 0.
+     * Names the clusters ({@link #vote}) by k-mers. A member is most like the entry that contains it and
+     * holds most of its k-mers; on a tie the shorter entry wins, then the earlier one. References become
+     * forward/reverse k-mer sets; short ones (length <= MIN_REF_LENGTH) are dropped to empty.
      */
-    private int[] matchClustersToReferencesContainment(int numSeqs, int numClusters) {
+    private int[] matchClustersToReferencesContainment(int numClusters) {
         final int n = numReferenceSeqs;
         final int k = containK;
         final String[] refs = referenceSeqs;
@@ -2475,62 +2627,29 @@ public final class SequencesClustering {
             rR[r] = reverseComplementSet(rF[r], k);
         });
 
-        final int[] clusterToRef = new int[numClusters];
-
-        int[] cnt = new int[numClusters];
-        for (int i = 0; i < numSeqs; i++) {
-            int c = clusterIds[i];
-            if (c >= 3 && c < numClusters) {
-                cnt[c]++;
-            }
-        }
-        int[] memPtr = new int[numClusters + 1];
-        for (int c = 0; c < numClusters; c++) {
-            memPtr[c + 1] = memPtr[c] + cnt[c];
-        }
-        int[] members = new int[memPtr[numClusters]];
-        int[] fill = new int[numClusters];
-        for (int i = 0; i < numSeqs; i++) {
-            int c = clusterIds[i];
-            if (c >= 3 && c < numClusters) {
-                members[memPtr[c] + fill[c]++] = i;
-            }
-        }
-
         final double pow4k = Math.pow(4, k);
         final Container[] references = new Container[n];
         Arrays.setAll(references, r -> new Container(() -> refs[r], k));
         final ThreadLocal<KmerIndex.Tally> tallies = ThreadLocal.withInitial(() -> new KmerIndex.Tally(n));
-        IntStream.range(3, numClusters).parallel().forEach(clusterId -> {
-            int mStart = memPtr[clusterId], mEnd = memPtr[clusterId + 1];
-            for (int mi = mStart; mi < mEnd; mi++) {
-                int seq = members[mi];
-                long[] memF = blockKmers(seq);
-                if (memF.length < MIN_SHARED_KMERS) {
-                    continue;
-                }
-                int matchedRef;
-                if (index != null) {
-                    final KmerIndex.Tally tally = tallies.get();
-                    index.count(index.locate(memF), tally);
-                    matchedRef = bestReference(seq, memF.length, Arrays.stream(tally.touched, 0, tally.n),
-                            r -> pack(tally.same(r), tally.opposite(r)), index::size, references, pow4k);
-                    tally.clear();
-                } else {
-                    final long[] shared = new long[n];
-                    for (int r = 0; r < n; r++) {
-                        shared[r] = pack(intersectionCount(memF, rF[r]), intersectionCount(memF, rR[r]));
-                    }
-                    matchedRef = bestReference(seq, memF.length, IntStream.range(0, n), r -> shared[r],
-                            r -> rF[r].length, references, pow4k);
-                }
-                if (matchedRef >= 0) {
-                    clusterToRef[clusterId] = matchedRef + 1;   // 1-indexed
-                    break;
-                }
+        return vote(numClusters, seq -> {
+            final long[] memF = blockKmers(seq);
+            if (memF.length < MIN_SHARED_KMERS) {
+                return -1;
             }
+            if (index != null) {
+                final KmerIndex.Tally tally = tallies.get();
+                index.count(index.locate(memF), tally);
+                final int best = bestReference(seq, memF.length, Arrays.stream(tally.touched, 0, tally.n),
+                        r -> pack(tally.same(r), tally.opposite(r)), index::size, references, pow4k);
+                tally.clear();
+                return best;
+            }
+            final long[] shared = new long[n];
+            for (int r = 0; r < n; r++) {
+                shared[r] = pack(intersectionCount(memF, rF[r]), intersectionCount(memF, rR[r]));
+            }
+            return bestReference(seq, memF.length, IntStream.range(0, n), r -> shared[r],
+                    r -> rF[r].length, references, pow4k);
         });
-
-        return clusterToRef;
     }
 }

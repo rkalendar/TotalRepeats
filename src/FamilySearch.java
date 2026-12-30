@@ -184,7 +184,11 @@ final class FamilySearch {
         return made;
     }
 
-    /** Finds the families of the library elements, names them and adds an empty row for each other element. */
+    /**
+     * Finds the families of the library elements, and adds an empty row for each other element. A family is
+     * named after the element most like its consensus. That is also what its new copies are like, so it
+     * replaces the name by which the family was known.
+     */
     private List<Entry> elements(ArrayList<long[]> rows, byte[][] consensus, byte[][] library, int[] known) {
         final int[][] match = match(consensus, library);        // {row, score, reversed} of each element
         while (library.length > 0 && rows.size() < FIRST_FAMILY) {
@@ -210,7 +214,7 @@ final class FamilySearch {
             }
             final int row = match[e][0];
             elements.add(new Entry(row, match[e][2] == 1 ? FamilyAligner.reverseComplement(bases) : bases));
-            if (match[e][1] > best[row] && (known == null || row + 1 >= known.length || known[row + 1] == 0)) {
+            if (match[e][1] > best[row]) {
                 best[row] = match[e][1];
                 of[row + 1] = e + 1;
             }
