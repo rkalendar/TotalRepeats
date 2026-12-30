@@ -1,6 +1,6 @@
 # TotalRepeats — general information and workflow
 
-*Reference summary derived from the application source code (release 4.8.2), for the manuscript, users and reviewers. The companion figure is `TotalRepeats_workflow.svg`.*
+*Reference summary derived from the application source code (release 4.9.0), for the manuscript, users and reviewers. The companion figure is `TotalRepeats_workflow.svg`.*
 
 ## Overview
 
@@ -30,7 +30,7 @@ The core run performs four sequential tasks on each input sequence, followed by 
 
 | Input | Flag | Description |
 |---|---|---|
-| Target sequence(s) | *(first argument)* | A FASTA file (single or multi-record) **or** a folder of FASTA files. Nucleotide sequences only. Each record may be up to 2 GB; the combined input of a comparative run is limited only by RAM (`-Xmx`). |
+| Target sequence(s) | *(first argument)* | A FASTA file (single or multi-record) **or** a folder of FASTA files, gzip-compressed or not. Nucleotide sequences only. Each record may be up to 2 GB; the combined input of a comparative run is limited only by RAM (`-Xmx`). |
 | Reference library | `-lib=` / `-ref=` | Optional FASTA of known repeats or genes used to name CRP families. |
 | Pre-masked FASTA | `-readmask` | Optional: a previously soft-masked FASTA, re-used for clustering, annotation and plotting. |
 | Annotation table | `-readgff` | Optional: a table written by an earlier run, re-used for plotting. |
@@ -46,6 +46,9 @@ The core run performs four sequential tasks on each input sequence, followed by 
 | `-flanks=` | 0 | Flank length added to each repeat sequence written with `-seqshow` (alias `-flangs=`). |
 | `-seqshow` | off | Write the repeat (and flank) sequence into the annotation table. |
 | `-msa` / `-msa=N` | off / 500 copies | Align the copies of every family to its seed and write the alignments and consensus sequences (N longest copies; 0 = all). |
+| `-sensitive` | off | After clustering, search all sequences with the consensus of every family for old copies the masker missed, and add them to the families, the mask and all reports. |
+| `-landscape`, `-landscape=N` | off | Kimura divergence of the copies of every family from its consensus (their age), from N copies per family (1000; 0 = all). |
+| `-gff3`, `-bed` | off | Also write the repeat blocks of each annotation table as GFF3 and BED, for genome browsers and bedtools. |
 | `-nossr` | off | Disable STR / low-complexity detection (on by default). |
 | `-contain` | off | Cluster by shared k-mers whatever their number; the default turns to 4-mer composition above 2.1 billion k-mers. Otherwise the two are the same. |
 | `-normal` | off | Force single-threaded clustering (multithreaded by default). |
@@ -58,6 +61,9 @@ The core run performs four sequential tasks on each input sequence, followed by 
 | Soft-masked sequence | `*.msk` | Input sequence with repeats in lower case, 70 columns per line; header records the % repeat coverage. |
 | Repeat annotation | `*.gff` | One row per repeat block: *Seqid · Repeat (STR / UCRP / CRP or `n:library name`) · ClusterID · Start · Stop · Length · Strand · Phase (empty) · [Sequence ± flanks]*. Header carries the release, run parameters and genome-level metrics. |
 | Repeat-landscape figures | `*.png`, `*.svg` | Genome-scale map showing the all-repeat track and per-class / per-strand tracks (STR, UCRP, CRP forward / reverse). |
+| Family table | `*.families.tsv` | One row per family: copies, total length, share of the sequence, mean, median and longest length, tandem unit, higher-order repeat. |
+| Age of the repeats | `*.divergence.tsv`, `*.landscape.tsv`, `*.landscape.svg` | With `-landscape`: divergence by family, bases of the sequence by divergence, and their figure. |
+| Browser files | `*.gff3`, `*.bed` | With `-gff3`, `-bed`: the blocks of the annotation table sorted by position. |
 | Family alignments | `*_msa/family_<ClusterID>.fasta`, `*.consensus.fasta` | With `-msa`: one aligned FASTA per family and one consensus record per family. |
 | Pangenome report | `*_pangenome.txt`, `.tsv`, `_bp.tsv`, `_distance.tsv`, `.nwk`, `.svg` | Human-readable summary; copy-number and bp matrices (families × genomes) with tier, pattern and copy-number statistics; Jaccard distance matrix; UPGMA tree in Newick with bootstrap support as node labels; four-panel figure. |
 | Genome metrics | console + file headers | % sequence covered by repeats, % covered by STR, % gap (N) content, masking and total run time. |
@@ -83,6 +89,7 @@ The same engine is driven into different workflows by command-line flags:
 | Pairwise masking | `-amask` | Masking by seed-and-extend pairwise comparison of repeated k-mer occurrences, which masks diverged copies in full. |
 | Comparative | `-collate` / `-joint` / `-combinemask` | Analyse a folder of genomes jointly: per-file reports, a combined report and the pangenome report. `-collate` masks each file on its own; `-joint` uses one shared k-mer table so repeats shared between files are detected; `-combinemask` starts from existing `.msk` files. |
 | Comparative homology | `-homology` | Mask every region homologous within or between the files; what remains is unique (single-copy) sequence. |
+| Shared between genomes | `-homology=between` | Mask only what at least two files have; what remains, repeats included, belongs to one genome alone. |
 | Re-use precomputed | `-readmask` / `-readgff` | Re-cluster and redraw a soft-masked FASTA, or redraw an annotation table. |
 | Split | `-extract` | Split a multi-record FASTA into one file per record. |
 | Unique regions | `-extunique` | Write the unmasked stretches of a soft-masked FASTA. |
@@ -112,7 +119,7 @@ java -Xms16g -Xmx64g -jar TotalRepeats.jar /data/genomes/<species>/ -collate -ou
 - **Scalability.** K-mers are compact 2-bit codes counted in cache-sized parts; coordinates are 64-bit offsets over a segmented sequence store, so a comparative run may exceed the ~2.1 Gb single-string limit. Memory is controlled through the JVM heap (`-Xmx`).
 - **Determinism.** Multithreaded clustering writes only to private slots and makes the assignments in block order, so the output is byte-identical for any thread count; `-normal` selects a separate single-threaded path with the same result. Pangenome rarefaction is computed exactly, not by random permutation.
 - **Provenance.** Every run prints the release identifier and writes it into the header of every annotation table.
-- **Tests.** A self-contained suite (479 checks, no external dependency) covers the reader, the k-mer tables, the coordinate arithmetic, mask extraction, the pangenome statistics and the command line: `./run-tests.sh`.
+- **Tests.** A self-contained suite (874 checks, no external dependency) covers the reader, the k-mer tables, the coordinate arithmetic, mask extraction, the pangenome statistics and the command line: `./run-tests.sh`.
 
 ---
 *Source: github.com/rkalendar/TotalRepeats. This document was compiled from the application source to accompany the figure and the manuscript.*

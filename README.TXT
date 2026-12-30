@@ -1,4 +1,4 @@
-TotalRepeats 4.8.2
+TotalRepeats 4.9.0
 Self-calibrated, alignment-free discovery and pangenome comparison of repeat families.
 An integrated genome-wide platform for rapid de novo identification, classification,
 annotation, comparative (pangenome) analysis and visualization of repetitive elements.
@@ -20,9 +20,10 @@ REQUIREMENTS
 BASIC USAGE
   java -jar TotalRepeats.jar <input_file_or_folder> [options]
 
-  The input (a FASTA file, or a folder of FASTA files) is always the first
-  argument. Options follow in any order; names are case-insensitive and the
-  leading dash is optional (kmer=19, -kmer=19 and --KMER=19 are equivalent).
+  The input (a FASTA file, or a folder of FASTA files; .gz files are read as they
+  are) is always the first argument. Options follow in any order; names are
+  case-insensitive and the leading dash is optional (kmer=19, -kmer=19 and
+  --KMER=19 are equivalent).
   Run with no arguments or with -help for the full usage guide.
 
   Large inputs: give the JVM enough heap, e.g.
@@ -46,6 +47,11 @@ COMMON OPTIONS                                            default
   -seqshow       write repeat sequences into the table    off
   -msa, -msa=N   align each family to its seed, write aligned   off
                  FASTA and consensus (500 / N longest copies, 0 = all)
+  -sensitive     after clustering, find old copies with the family       off
+                 consensuses and add them to the mask and all reports
+  -landscape     divergence of the copies of each family (their age):    off
+                 tables and a figure (-landscape=N copies, 0 = all)
+  -gff3, -bed    also write the repeat blocks for genome browsers       off
   -nossr         disable short tandem repeat detection    detection on
   -maskonly      soft-masked FASTA only                   off
   -lib=<path>    annotate families against a FASTA library (Repbase, Dfam, custom)
@@ -62,6 +68,8 @@ COMPARATIVE MODES (the input must be a folder)
   -combinemask   joint clustering of previously masked (.msk) files
   -homology      mask everything homologous within or between the files;
                  what remains is unique to each sequence
+  -homology=between  mask only what other files have too; repeats within
+                 one file stay unmasked
   Every comparative run writes per-file reports, a combined report and a
   pangenome report (core / accessory / unique families, rarefaction and
   Heaps' law, genomic fluidity, Jaccard and Bray-Curtis distances with a UPGMA
