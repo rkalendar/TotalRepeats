@@ -1,4 +1,4 @@
-TotalRepeats 4.8.0
+TotalRepeats 4.8.1
 Self-calibrated, alignment-free discovery and pangenome comparison of repeat families.
 An integrated genome-wide platform for rapid de novo identification, classification,
 annotation, comparative (pangenome) analysis and visualization of repetitive elements.

@@ -91,7 +91,7 @@ In addition, the `-homology` mode inverts the search to report **unique (single-
 | 🔎 **Unique sequence** | `-homology` masks all homologous sequence within and between genomes and keeps what is single-copy; `-extunique` extracts those regions |
 | 📊 **Vector and raster visualization** | PNG and SVG repeat landscapes, annotated maps, and comparative views, with adjustable dimensions (`image=`, `imgx=`) |
 | ⚡ **Deterministic multithreading** | Clustering and annotation run on all cores by default (`-normal` forces one thread) and give **identical, reproducible** output on every run, whatever the thread count |
-| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (517 checks) needs only a JDK |
+| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (531 checks) needs only a JDK |
 | 🏷️ **Provenance** | The release identifier is printed by `-version`, at the start of every run and in the header of every annotation table |
 
 ---
@@ -205,27 +205,28 @@ The script compiles `src/` together with `tests/` and runs `TestRunner`, which p
 each check and exits non-zero if any fails, so it can gate a build or a CI job:
 
 ```
-PASSED  517 checks in 10 s
+PASSED  531 checks in 13 s
 ```
 
 | Suite | Checks | Covers |
 |---|---|---|
 | `DnaTest` | 27 | complement / reverse-complement, IUPAC codes, normalisation, shared-table stability |
-| `FastaReaderTest` | 28 | record parsing, IUPAC normalisation, soft-mask-preserving raw mode, text before the first header, header-less sequences (and prose that is not one), unmodifiable accessors |
+| `FastaReaderTest` | 30 | record parsing, IUPAC normalisation, soft-mask-preserving raw mode, text before the first header, header-less sequences (and prose that is not one), long lines, unmodifiable accessors |
 | `SeqStoreTest` | 28 | segment boundaries, global-to-local coordinates, substrings spanning segments |
 | `LongIntHashMapTest` | 36 | insertion, tombstones, growth, `retainAtLeast`, `mergeInto` |
 | `LongCountSetTest` | 33 | saturating counts, the bit-49 packing and its k ≤ 21 bound, pruning |
 | `RepeatedKmersTest` | 8 | the k-mer counter of the masker against a plain count of both strands, in one pass and in several; the STR scan across the borders of its stretches |
 | `MaskResultTest` | 14 | block extraction, length filtering, STR exclusion, letter-range boundaries |
+| `MaskWriterTest` | 2 | the mask files of the combined runs against a plain definition of the format, at lengths around a line and around the write buffer |
 | `MaskingSequenceTest` | 7 | exact block ends, also at the end of a sequence, the effect of `gap=`, and agreement with a plain count of both strands for k = 9–21 |
 | `MaskingPairwiseAlignmentSequenceTest` | 19 | the `-amask` masker: exact block ends, inverted and diverged copies in full, extension to both sides, `gap=`, STR exclusion, gap counts, comparison between sequences |
 | `KmerIndexTest` | 22 | the k-mer index of `-contain` against plain set intersections, in both orientations, also with unevenly spread k-mers; distinct k-mers without sorting; blocks that leave the index, the parts of a block, counts above 16 bits |
 | `SharedRunsTest` | 22 | the part of a copy that `-contain` finds in the order of the seed: exact, diverged, with insertions and deletions, partial, unrelated; agreement with the plain definition, also when the search stops early, on both strands of a part of a text; the parts of a block exclude nothing that is covered; speed on tandem arrays and with a long seed |
 | `SequencesClusteringTest` | 24 | the shared-k-mer screen of the chance floor, the candidate scan with early rejection and `-contain` through its index, each against its plain definition; `-contain` and the default on diverged copies in both orientations, on all threads and on one; the table of the families |
 | `PangenomeAnalysisTest` | 111 | core / accessory / unique and tier classification, exact rarefaction checked against brute-force enumeration of genome subsets, Heaps' law on open and closed pangenomes, Jaccard / Bray–Curtis, UPGMA on a hand-solved matrix, presence patterns, copy-number statistics, record-to-file grouping, genomic fluidity and Chao2, bootstrap support against an exact probability and on tied trees, the fast distance, tree and number-formatting code against plain implementations |
-| `PngWriterTest` | 23 | figures read back pixel by pixel at every colour depth, recorded resolution |
+| `PngWriterTest` | 28 | figures read back pixel by pixel at every colour depth, the compressed data and its checksum, colours announced or not, recorded resolution |
 | `FamilyAlignerTest` | 18 | optimal scores checked against brute-force Smith–Waterman, the anchored route, rejection of unrelated sequence, stacking, consensus, coordinates on both strands |
-| `CliTest` | 97 | lenient integer parsing, token-based option parsing, `-pangroup=`, the directory output filter, per-record outputs of a multi-FASTA (including too-short and empty records), `-seqshow` sequences, `-extract` file naming, `-msa` outputs, file names in combined runs, `-amask`, `-readmask` and `-readgff` against the original run, best library match, exit status |
+| `CliTest` | 102 | lenient integer parsing, token-based option parsing, `-pangroup=`, the directory output filter, per-record outputs of a multi-FASTA (including too-short and empty records), `-seqshow` sequences, `-extract` file naming, `-msa` outputs, file names and masking times in combined runs, `-amask`, `-readmask` and `-readgff` against the original run, best library match, exit status |
 
 A second script, `tools/golden-check.sh`, runs every file-writing mode over deterministic generated genomes and reduces the outputs to a checksum list, so that a refactor can be proven to change no output.
 
