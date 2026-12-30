@@ -48,6 +48,8 @@ final class KmerIndex {
 
     /** Up to this k there is a list for every code, 16 MB for k = 11, if there are four k-mers to each on average. */
     private static final int MAX_DIRECT_K = 13;
+    /** The counts of so many items stay in the cache of a processor core, see {@link #count}. */
+    static final int STRETCH = 1 << 14;
     /** The lists are made and thinned out by so many tasks. */
     private static final int TASKS = 64;
 
@@ -297,46 +299,57 @@ final class KmerIndex {
 
     /** Counts, for every item, the located k-mers it shares in either orientation. */
     void count(int[] located, Tally tally) {
-        count(located, tally, 0, Integer.MAX_VALUE, item -> true);
+        count(located, from(located, 0), tally, 0, items());
     }
 
-    /** Tells which items still matter. */
-    interface Filter {
-        boolean live(int item);
+    /** Where the entries of this item and the later ones begin in the lists that {@link #locate} found. */
+    int[] from(int[] located, int item) {
+        final int[] next = new int[located.length];
+        for (int l = 0; l < next.length; l++) {
+            final int g = located[l] >>> 1;
+            next[l] = start(first[g], first[g + 1], item);
+        }
+        return next;
     }
 
     /**
-     * {@link #count} over the live items from .. to - 1. Several threads may count at a time,
-     * each with its own tally. While they do, an item may cease to be live but not become so.
+     * {@link #count(int[], Tally)} over the items lo .. hi - 1. An item has the number
+     * item - lo in the tally, which must be clear.
+     *
+     * <p>The counts of all items may be far more than the processor cache holds, and a query
+     * meets them in no order. It is then faster to go through them in stretches of
+     * {@link #STRETCH} items, one after another.
+     *
+     * @param next where the entries of these items begin, see {@link #from}; afterwards
+     *             where those of item hi do
      */
-    void count(int[] located, Tally tally, int from, int to, Filter filter) {
-        final int[] data = this.data;
+    void count(int[] located, int[] next, Tally tally, int lo, int hi) {
+        final int[] data = this.data, size = this.size, touched = tally.touched;
         final long[] shared = tally.shared;
         final int itemShift = partBits + 1, partMask = (1 << partBits) - 1;
-        for (int loc : located) {
-            final int strand = loc & 1, end = first[(loc >>> 1) + 1];
-            for (int at = start(first[loc >>> 1], end, from); at < end; at++) {
-                final int entry = data[at], item = entry >>> itemShift;
-                if (item >= to) {
-                    break;                                       // the items of a list ascend
-                }
-                long row = shared[item];
-                if (row == 0) {
-                    if (!filter.live(item)) {
-                        continue;
-                    }
-                    tally.touch(item);
-                }
+        final long limit = (long) hi << itemShift;
+        final boolean large = lo < largeEnd;
+        int n = 0;
+        for (int l = 0; l < located.length; l++) {
+            final int loc = located[l], strand = loc & 1, end = first[(loc >>> 1) + 1];
+            int at = next[l];
+            for (int entry; at < end && (entry = data[at]) < limit; at++) {      // the items of a list ascend
+                final int item = entry >>> itemShift, own = item - lo;
+                final long row = shared[own];
+                touched[n] = own;
+                n += (int) ((row | -row) >>> 63) ^ 1;            // if row == 0; a branch could not be predicted
                 final int side = 16 * ((entry >>> partBits ^ strand) & 1);
-                if (item >= largeEnd || size[item] <= Tally.MAX_PACKED) {
-                    row += 1L << side;
+                final long part = PART[entry & partMask] << (32 + side);
+                if (!large || size[item] <= Tally.MAX_PACKED) {
+                    shared[own] = row + (1L << side) | part;
                 } else {
-                    row |= 1L << side;
-                    tally.addLarge(item, side != 0);
+                    shared[own] = row | 1L << side | part;
+                    tally.addLarge(own, side != 0);
                 }
-                shared[item] = row | PART[entry & partMask] << (32 + side);
             }
+            next[l] = at;
         }
+        tally.n = n;
     }
 
     /** The first entry of a list that is of this item or a later one. */
@@ -352,10 +365,15 @@ final class KmerIndex {
         return lo;
     }
 
+    /** Tells which items still matter. */
+    interface Filter {
+        boolean live(int item);
+    }
+
     /**
      * Removes all items but the live ones, and the k-mers that only one of them holds. The
-     * others are numbered anew without gaps, in the same order: the tallies then use less
-     * memory, which decides how fast they are. What {@link #locate} found before is void. Not
+     * others are numbered anew without gaps, in the same order: there are fewer entries and
+     * fewer stretches to go through then. What {@link #locate} found before is void. Not
      * while other threads use the index.
      *
      * @return the former numbers of the items
@@ -411,7 +429,7 @@ final class KmerIndex {
         return r >>> (64 - 2 * k);
     }
 
-    /** Shared k-mers per item, and the items that have any. */
+    /** Shared k-mers per item, for one query at a time, and the items that have any. */
     static final class Tally {
 
         /** The count of an item with more k-mers does not fit in 16 bits. */
@@ -423,11 +441,12 @@ final class KmerIndex {
          */
         private final long[] shared;
         private final Map<Integer, int[]> large = new HashMap<>();     // the two counts of items that need more bits
-        int[] touched = new int[64];
+        final int[] touched;                   // the first n are the items
         int n;
 
         Tally(int items) {
             shared = new long[items];
+            touched = new int[items + 1];      // the place after the last item is written to as well
         }
 
         int same(int item) {
@@ -443,13 +462,6 @@ final class KmerIndex {
         /** The parts of the item with shared k-mers in one of the orientations, a bit for each. */
         int parts(int item, boolean opposite) {
             return (int) (shared[item] >>> (opposite ? 48 : 32) & ALL_PARTS);
-        }
-
-        private void touch(int item) {
-            if (n == touched.length) {
-                touched = Arrays.copyOf(touched, 2 * n);
-            }
-            touched[n++] = item;
         }
 
         private void addLarge(int item, boolean opposite) {

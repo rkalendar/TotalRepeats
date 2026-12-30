@@ -2055,7 +2055,8 @@ public final class SequencesClustering {
      * with itself: a block that an earlier seed takes is no seed.
      */
     private int clusterContainmentIndexed(int numSeqs, KmerIndex index) {
-        final ThreadLocal<KmerIndex.Tally> tallies = ThreadLocal.withInitial(() -> new KmerIndex.Tally(index.items()));
+        final ThreadLocal<KmerIndex.Tally> tallies = ThreadLocal.withInitial(
+                () -> new KmerIndex.Tally(Math.min(numSeqs, KmerIndex.STRETCH)));
         final int[] batch = new int[SEED_BATCH];
         int[] blocks = IntStream.range(0, numSeqs).toArray();    // the blocks in the index, longest first
         int nextCluster = 2;
@@ -2167,30 +2168,40 @@ public final class SequencesClustering {
     private int[] taken(int seed, int[] block, KmerIndex index, int[] located, int from, int to,
             ThreadLocal<KmerIndex.Tally> tallies, AtomicIntegerArray taker) {
         final double pow4k = Math.pow(4, containK);
+        // Nearly all pairs share too little, whatever the floor is, see byShare. The first look at
+        // a block therefore needs nothing but its count and its size.
+        final double least = FAR_BELOW * Math.min(MIN_CONTAINMENT, MIN_INTACT + index.size(seed) / pow4k);
         final KmerIndex.Tally tally = tallies.get();
-        index.count(located, tally, from, to, item -> taker.getPlain(item) > 2 * seed + 1);
+        final int[] next = index.from(located, from);
         int[] found = new int[16];
         long[] ask = new long[16];
         int n = 0, asked = 0;
         long bases = 0;
-        for (int t = 0; t < tally.n; t++) {
-            final int item = tally.touched[t], same = tally.same(item), opposite = tally.opposite(item);
-            final int member = 2 * item + (same < opposite ? 1 : 0), length = (int) sequences[block[item]][1];
-            final int v = byShare(Math.max(same, opposite), index.size(item), index.size(seed), pow4k);
-            if (v == YES) {
-                found = (n < found.length) ? found : Arrays.copyOf(found, 2 * n);
-                found[n++] = member;
-            } else if (v == ASK_ORDER && SharedRuns.possible(tally.parts(item, same < opposite),
-                    length - containK + 1, containK, basesNeeded(length))) {
-                ask = (asked < ask.length) ? ask : Arrays.copyOf(ask, 2 * asked);
-                ask[asked++] = member;
-                bases += length;
+        for (int lo = from; lo < to; lo += KmerIndex.STRETCH) {
+            index.count(located, next, tally, lo, Math.min(to, lo + KmerIndex.STRETCH));
+            for (int t = 0; t < tally.n; t++) {
+                final int own = tally.touched[t], item = lo + own;
+                final int same = tally.same(own), opposite = tally.opposite(own), most = Math.max(same, opposite);
+                if (most < least * index.size(item) || taker.getPlain(item) < 2 * seed) {
+                    continue;
+                }
+                final int member = 2 * item + (same < opposite ? 1 : 0), length = (int) sequences[block[item]][1];
+                final int v = byShare(most, index.size(item), index.size(seed), pow4k);
+                if (v == YES) {
+                    found = (n < found.length) ? found : Arrays.copyOf(found, 2 * n);
+                    found[n++] = member;
+                } else if (v == ASK_ORDER && SharedRuns.possible(tally.parts(own, same < opposite),
+                        length - containK + 1, containK, basesNeeded(length))) {
+                    ask = (asked < ask.length) ? ask : Arrays.copyOf(ask, 2 * asked);
+                    ask[asked++] = member;
+                    bases += length;
+                }
             }
+            tally.clear();
         }
-        // From here on this thread may turn to another seed while it waits for the others.
-        tally.clear();
 
         if (asked > 0) {
+            // This thread may turn to another seed while it waits for the others: the tally is clear.
             final Container container = container(block[seed]);
             final long[] undecided = ask;
             final IntConsumer decide = a -> {

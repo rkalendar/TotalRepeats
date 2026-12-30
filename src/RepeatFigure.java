@@ -2,6 +2,7 @@ import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
 import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileWriter;
@@ -429,6 +430,8 @@ final class RepeatFigure {
 
     /** The rows of the figure: short tandem repeats, and all blocks together above them. */
     private static final Color STR_COLOR = new Color(0, 102, 0), OVERVIEW_COLOR = new Color(102, 51, 0);
+    /** The names and the scale at the top, and the numbers of the families. */
+    private static final Font TOP_FONT = new Font("Monospaced", Font.BOLD, 25), LABEL_FONT = new Font("Monospaced", Font.PLAIN, 13);
 
     private void SaveImage(String pngfile, int k, int n, int l, int b, int z, int width, int height, float dotSize, int[] seqslen) throws IOException {
         final int DPI = 1200;
@@ -445,12 +448,15 @@ final class RepeatFigure {
         }
 
         System.out.println("Saving picture " + (width + 100) + "x" + (height + 200) + " : " + pngfile);
+        makeReady(TOP_FONT, seqslen.length > 0 ? sname : new String[]{sname[n]});
+        makeReady(TOP_FONT, String.format("%,d", 1234567890));
+        makeReady(LABEL_FONT, "0123456789");
         PngWriter.write(width + 100, height + 200, (int) (DPI / inchToMeter), new File(pngfile), (g2d, top, bottom) -> {
             g2d.setStroke(new BasicStroke(dotSize));
             g2d.setColor(Color.WHITE);
             g2d.fillRect(0, top, width + 100, bottom - top);
             g2d.setColor(Color.BLACK);
-            g2d.setFont(new Font("Monospaced", Font.BOLD, 25));
+            g2d.setFont(TOP_FONT);
 
             drawLinesAndLabels(g2d, k, l, width, seqslen);
             if (seqslen.length > 0) {
@@ -469,6 +475,20 @@ final class RepeatFigure {
 
             drawClusters(g2d, b, z, nucleotidesPerPixel, top, bottom);
         }, Color.WHITE, Color.BLACK, STR_COLOR, Color.BLUE, Color.RED, OVERVIEW_COLOR);
+    }
+
+    /**
+     * Draws texts to nowhere, before several threads draw the same characters. When threads
+     * are the first to use a font at the same time, Java now and then does not find its
+     * characters and draws empty boxes instead.
+     */
+    static void makeReady(Font font, String... texts) {
+        Graphics2D g = new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB).createGraphics();
+        g.setFont(font);
+        for (String text : texts) {
+            g.drawString(text, 0, 0);
+        }
+        g.dispose();
     }
 
     private void drawLinesAndLabels(Graphics2D g2d, int k, int l, int width, int[] seqslen) {
@@ -517,7 +537,7 @@ final class RepeatFigure {
      * order of drawing stays that of the whole figure, so overlaps come out the same.
      */
     private void drawClusters(Graphics2D g2d, int b, int z, double w1, int top, int bottom) {
-        g2d.setFont(new Font("Monospaced", Font.PLAIN, 13));
+        g2d.setFont(LABEL_FONT);
         for (int i = 0; i < b; i++) {
             int[] z7 = bb.get(i);
 
