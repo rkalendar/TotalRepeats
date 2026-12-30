@@ -17,6 +17,7 @@ final class SequencesClusteringTest {
         sharing(rnd);
         windowScan(rnd);
         containment(rnd);
+        manyBlocks(rnd);
         divergedCopies(rnd);
         defaultMeasure(rnd);
         familyRows();
@@ -169,6 +170,40 @@ final class SequencesClusteringTest {
         long named = Arrays.stream(index.getReferenceIds()).filter(r -> r > 0).count();
         TestRunner.ok("the fixture has families, both strands and library names",
                 index.getClusterCount() > 8 && negative > 50 && named > 3);
+    }
+
+    /** More blocks than the index counts at a time, in families whose members stand in all stretches. */
+    private static void manyBlocks(Random rnd) {
+        final int families = 25, n = 2 * KmerIndex.STRETCH + 500;
+        String[] unit = new String[families];
+        StringBuilder sb = new StringBuilder();
+        long[] at = new long[families];
+        for (int f = 0; f < families; f++) {
+            unit[f] = dna(rnd, 400);
+            at[f] = sb.length();
+            sb.append(unit[f]).append(Dna.ComplementDNA(unit[f]));
+        }
+        // The blocks overlap: the longest of a family is all of it, the others are parts of either strand.
+        long[] offsets = new long[2 * n];
+        int[] family = new int[n];
+        for (int i = 0; i < n; i++) {
+            int f = (i < families) ? i : rnd.nextInt(families), len = (i < families) ? 400 : 60 + rnd.nextInt(330);
+            family[i] = f;
+            offsets[2 * i] = at[f] + (i < families ? 0 : 400 * rnd.nextInt(2) + rnd.nextInt(400 - len));
+            offsets[2 * i + 1] = len;
+        }
+        SeqStore store = new SeqStore(new String[]{sb.toString()});
+        SequencesClustering c = contain(store, new String[0], offsets, KmerIndex.MAX_WORDS);
+        long[][] block = c.getSequenceOffsets();
+        int[] ids = c.getClusterIds();
+        int wrong = 0;
+        for (int j = 0; j < n; j++) {
+            long in = block[j][0] % 800;
+            int f = (int) (block[j][0] / 800);
+            wrong += (Math.abs(ids[j]) == Math.abs(ids[f]) && (ids[j] < 0) == (in >= 400)) ? 0 : 1;
+        }
+        TestRunner.eq("every block of several stretches is in its family, with its strand", 0, wrong);
+        TestRunner.eq("and there are no other families", families + 3, c.getClusterCount());
     }
 
     /**

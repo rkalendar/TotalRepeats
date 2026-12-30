@@ -48,7 +48,14 @@ final class KmerIndexTest {
             }
             TestRunner.eq("shared k-mers in both orientations, k = " + k, 0, bad);
 
-            // items leave for good, in two steps; k-mers held once are not in the index
+            // the same in stretches of the items, from any item on
+            bad = 0;
+            for (int q = 0; q < sets.length; q++) {
+                bad += inStretches(index, tally, sets, q, k, q % 7 * 11, 0, 1 + q % 40);
+            }
+            TestRunner.eq("the same in stretches, k = " + k, 0, bad);
+
+            // items leave for good; k-mers held once are not in the index
             KmerIndex live = KmerIndex.build(sets.length, k, 2, total, i -> sets[i]);
             bad = 0;
             int before = 0;                                      // items that are gone from the index: the others moved up
@@ -60,16 +67,10 @@ final class KmerIndexTest {
                     before = first;
                 }
                 final int now = before;
-                live.count(live.locate(sets[q]), tally, 0, sets.length, item -> item + now >= first);
-                for (int i = first; i < sets.length; i++) {
-                    bad += (i == q || tally.same(i - now) == shared(sets[q], sets[i], k, false)) ? 0 : 1;
-                    bad += (i == q || tally.opposite(i - now) == shared(sets[q], sets[i], k, true)) ? 0 : 1;
+                bad += inStretches(live, tally, sets, q, k, first, now, 1 + q % 40);
+                for (int i = now; i < sets.length; i++) {
                     bad += live.size(i - now) == sets[i].length ? 0 : 1;
                 }
-                for (int i = now; i < first; i++) {
-                    bad += tally.same(i - now) + tally.opposite(i - now);
-                }
-                tally.clear();
             }
             TestRunner.eq("the same while items are being removed, k = " + k, 0, bad);
             TestRunner.eq("set sizes count every k-mer, k = " + k, sets[61].length, live.size(1));
@@ -151,6 +152,10 @@ final class KmerIndexTest {
                     big.same(1) + " " + big.opposite(1) + " " + big.same(0) + " " + big.same(2));
             big.clear();
             TestRunner.eq("and cleared" + how, 0, big.same(1) + big.opposite(1) + big.same(2));
+            int[] found = large.locate(many);
+            large.count(found, large.from(found, 1), big, 1, 3);
+            TestRunner.eq("and exact from a later item on" + how, (many.length - turned) + " " + turned + " 70005",
+                    big.same(0) + " " + big.opposite(0) + " " + big.same(1));
         }
 
         TestRunner.ok("an index of no k-mers finds nothing",
@@ -159,6 +164,34 @@ final class KmerIndexTest {
                 KmerIndex.build(100000, 23, 1, 10, i -> new long[0]) == null);
         TestRunner.ok("more words than an array holds are refused",
                 KmerIndex.build(3, 11, 1, 1L << 31, i -> new long[0]) == null);
+    }
+
+    /**
+     * Wrong counts of set q over the sets first .. end, a stretch at a time. The first {@code gone} sets
+     * have left the index. The count of a set with itself is not looked at: it may have k-mers no other has.
+     */
+    private static int inStretches(KmerIndex index, KmerIndex.Tally tally, long[][] sets, int q, int k,
+            int first, int gone, int stretch) {
+        int bad = 0;
+        int[] located = index.locate(sets[q]), next = index.from(located, first - gone);
+        for (int lo = first - gone; lo < index.items(); lo += stretch) {
+            int hi = Math.min(index.items(), lo + stretch);
+            index.count(located, next, tally, lo, hi);
+            bad += Arrays.stream(tally.touched, 0, tally.n).distinct().count() == tally.n ? 0 : 1;
+            int any = 0;
+            for (int i = lo; i < hi; i++) {
+                int same = tally.same(i - lo), opposite = tally.opposite(i - lo), set = i + gone;
+                bad += (set == q || same == shared(sets[q], sets[set], k, false)) ? 0 : 1;
+                bad += (set == q || opposite == shared(sets[q], sets[set], k, true)) ? 0 : 1;
+                any += (same + opposite > 0) ? 1 : 0;
+            }
+            bad += (any == tally.n) ? 0 : 1;
+            tally.clear();
+            for (int i = 0; i < hi - lo; i++) {
+                bad += tally.same(i) + tally.opposite(i) + tally.parts(i, false) + tally.parts(i, true);
+            }
+        }
+        return bad;
     }
 
     private static int differing(KmerIndex.Tally tally, long[][] sets, int q, int k, int from) {

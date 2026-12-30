@@ -1,5 +1,9 @@
 import java.awt.Color;
+import java.awt.Font;
+import java.awt.Graphics2D;
+import java.awt.GraphicsEnvironment;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.nio.ByteBuffer;
@@ -7,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Random;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.CRC32;
 import java.util.zip.Inflater;
@@ -20,6 +25,7 @@ final class PngWriterTest {
 
     static void run() throws Exception {
         TestRunner.suite("PngWriter");
+        firstUseOfFonts();
         File file = File.createTempFile("totalrepeats", ".png");
         try {
             Random rnd = new Random(9);
@@ -141,4 +147,54 @@ final class PngWriterTest {
         }
         return n;
     }
+
+    /**
+     * Regression: labels of 4.8.1 were now and then drawn as empty boxes, because several
+     * threads were the first to use the font. It happened with one font of some 250, so many are tried.
+     */
+    private static void firstUseOfFonts() throws Exception {
+        String[] names = GraphicsEnvironment.getLocalGraphicsEnvironment().getAvailableFontFamilyNames();
+        final int fonts = Math.min(200, names.length), threads = 8;
+        CyclicBarrier start = new CyclicBarrier(threads);
+        int[][][] drawn = new int[fonts][threads][];
+        Thread[] thread = new Thread[threads];
+        for (int f = 0; f < fonts; f++) {
+            final int[][] out = drawn[f];
+            final Font font = new Font(names[f], Font.PLAIN, 13);
+            RepeatFigure.makeReady(font, "0123456789");
+            for (int t = 0; t < threads; t++) {
+                final int own = t;
+                thread[t] = new Thread(() -> {
+                    try {
+                        start.await();
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                    out[own] = digits(font);
+                });
+                thread[t].start();
+            }
+            for (Thread t : thread) {
+                t.join();
+            }
+        }
+        int wrong = 0;
+        for (int f = 0; f < fonts; f++) {
+            int[] want = digits(new Font(names[f], Font.PLAIN, 13));
+            for (int[] got : drawn[f]) {
+                wrong += Arrays.equals(want, got) ? 0 : 1;
+            }
+        }
+        TestRunner.eq("a font that was made ready is drawn right by all threads", 0, wrong);
+    }
+
+    private static int[] digits(Font font) {
+        BufferedImage image = new BufferedImage(160, 30, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = image.createGraphics();
+        g.setFont(font);
+        g.drawString("0123456789", 5, 20);
+        g.dispose();
+        return ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
+    }
 }
+
