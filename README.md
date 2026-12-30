@@ -290,7 +290,7 @@ When working with large genomes, allocate additional heap memory using JVM flags
 
 > **Tip:** Set `-Xms` to roughly half of `-Xmx`, as in the table above, so the heap is pre-sized close to the working set and costly resizing during the run is avoided.
 
-> **Less is enough.** The table is generous. Since release 4.7.0 a complete run on human chromosome 3 (198 Mb) holds at most 1.4 GB and was measured with `-Xmx3500m`. A small heap makes the detection slower, not different.
+> **Less is enough.** The table is generous. A complete run on human chromosome 3 (198 Mb) holds at most 1.0 GB and was measured with `-Xmx3500m`; `-joint` on human chromosomes 13–22 (798 Mb) completes with `-Xmx2300m`. A small heap makes the detection slower, not different.
 
 > **Comparative runs (`-collate`, `-joint`, `-combinemask`):** size the heap to the *combined* length of all input files, not the largest single file. The combined length is not subject to the ~2.1 GB single-sequence cap, because the inputs are concatenated virtually and addressed with 64-bit coordinates; available heap is then the main constraint, while each individual sequence remains capped.
 
@@ -453,7 +453,7 @@ Up to release 4.5.0 composition did all the work under `-vector`. Containment pu
 
 Blocks are those that are not STRs. "Confirmed" is the share of seed–member pairs, all or a random 300, in which a local alignment covers at least half of the member.
 
-> **Which release was measured.** All figures between here and the Benchmark, and the table above are those of release 4.6.0; later releases give the same families. The times under [Measured runtimes](#measured-runtimes) are those of releases 4.6.0 and 4.7.0. The rest of the [Benchmark](#benchmark-sensitivity-and-speed-on-simulated-genomes) was measured with release 4.4.0, except the scores of `-contain`, which are those of release 4.5.0.
+> **Which release was measured.** All figures between here and the Benchmark, and the table above are those of release 4.6.0; later releases give the same families. The times under [Measured runtimes](#measured-runtimes) are those of releases 4.7.0 and 4.8.0. The rest of the [Benchmark](#benchmark-sensitivity-and-speed-on-simulated-genomes) was measured with release 4.4.0, except the scores of `-contain`, which are those of release 4.5.0.
 
 **Validation against alignment.** Grouping more blocks is not by itself a measure of quality — a loose threshold inflates it with noise — so the families were checked against evidence independent of both measures. The first is whether a member shares an exact 25-mer with the seed of its family (the probability that a given 25-mer matches at a given position under a uniform base model is 4⁻²⁵). The second is Smith–Waterman local alignment (match +2, mismatch −3, a gap of *n* bases −(5 + 2*n*), both orientations): a pair is confirmed when it scores at least twice as high as the best of five shuffled copies of the seed. Both measures were given the same blocks, those that are not STRs, found with default parameters (`kmer=19`, `sln=80`):
 
@@ -562,20 +562,29 @@ The precision of `-contain` needs a word. Its lower values do not come from mixi
 
 #### Measured runtimes
 
-End-to-end wall-clock times of complete default runs — STR detection, k-mer masking, clustering, the annotation table and the PNG and SVG figures — on a 4-core laptop (Intel Core i7-7700HQ, 2.8 GHz, a 2017 CPU; JDK 26; `-Xmx1500m`; median of three runs, both releases in turn, JVM start-up included). The last column isolates detection and masking with `-maskonly`. Blocks and families are counted from the annotation table (`STR` and `UCRP` rows included in the block count; families are `ClusterID` ≥ 3):
+End-to-end wall-clock times of complete default runs — STR detection, k-mer masking, clustering, the annotation table and the PNG and SVG figures — on a 4-core laptop (Intel Core i7-7700HQ, 2.8 GHz, a 2017 CPU; JDK 26; `-Xmx1500m`; median of five runs, both releases in turn, JVM start-up included). The last column isolates detection and masking with `-maskonly`. Blocks and families are counted from the annotation table (`STR` and `UCRP` rows included in the block count; families are `ClusterID` ≥ 3):
 
-| Input | Sequence | Repeat coverage | Blocks / families | Complete run, 4.6.0 | Complete run, 4.7.0 | `-maskonly`, 4.6.0 → 4.7.0 |
+| Input | Sequence | Repeat coverage | Blocks / families | Complete run, 4.7.0 | Complete run, 4.8.0 | `-maskonly`, 4.7.0 → 4.8.0 |
 |---|---|---|---|---|---|---|
-| *Bodo saltans* virus NG1 (`MF782455`) | 1.39 Mb | 23.4 % | 1551 / 56 | 1.4 s | 1.5 s | — |
-| *Shigella flexneri* STLE1 chromosome (`CP058826`) | 4.51 Mb | 4.2 % | 328 / 52 | 2.0 s | 1.7 s | — |
-| *Pyricularia oryzae* 70-15 chromosome 3 (`NC_017849`, `ch3_MG8`) | 6.61 Mb | 12.4 % | 1978 / 64 | 2.7 s | 2.2 s | 1.8 → 1.3 s |
-| *Nomada hirtipes* chromosome 10 (`OX637925`) | 15.36 Mb | 60.7 % | 6243 / 683 | 8.3 s | 5.6 s | 3.2 → 1.9 s |
-| 16 plastid genomes, `-collate` (per-file masking, joint clustering, pangenome report) | 2.64 Mb in total | — | 1078 / 26 | 2.5 s | 2.2 s | — |
-| 16 plastid genomes, `-joint` (one shared k-mer table over all files) | 2.64 Mb in total | — | 2327 / 104 | 4.0 s | 3.9 s | — |
+| *Bodo saltans* virus NG1 (`MF782455`) | 1.39 Mb | 23.4 % | 1551 / 56 | 1.3 s | 1.4 s | — |
+| *Shigella flexneri* STLE1 chromosome (`CP058826`) | 4.51 Mb | 4.2 % | 328 / 52 | 1.5 s | 1.5 s | — |
+| *Pyricularia oryzae* 70-15 chromosome 3 (`NC_017849`, `ch3_MG8`) | 6.61 Mb | 12.4 % | 1978 / 64 | 2.0 s | 2.0 s | 1.2 → 1.2 s |
+| *Nomada hirtipes* chromosome 10 (`OX637925`) | 15.36 Mb | 60.7 % | 6243 / 683 | 4.7 s | 4.8 s | 1.7 → 1.6 s |
+| 16 plastid genomes, `-collate` (per-file masking, joint clustering, pangenome report) | 2.64 Mb in total | — | 1078 / 26 | 2.0 s | 2.0 s | — |
+| 16 plastid genomes, `-joint` (one shared k-mer table over all files) | 2.64 Mb in total | — | 2327 / 104 | 3.3 s | 3.2 s | — |
 
 Detection and masking take about two seconds for the 15 Mb chromosome; the rest of a run is clustering, whose cost grows with the number of repeat blocks rather than with sequence length (the repeat-rich insect chromosome yields 6200 blocks), plus figure rendering. `-joint` reports many more blocks than `-collate` on the same plastid set because a sequence present once in each genome is a repeat across the set, which is exactly what that mode is for. All runs completed within a 1.5 GB heap.
 
-The gain grows with the sequence. Human chromosome 3 (198 Mb, 211,100 blocks) takes 43 s instead of 78 s with release 4.6.1 (`-Xmx3500m`, one run each) and holds at most 1.4 GB instead of 2.9 GB.
+The gain of release 4.8.0 grows with the number of blocks. These are complete runs on human chromosomes (GRCh38), one of each, with `-Xmx3500m` for the single chromosome and `-Xmx5g` for `-joint`; memory is the most that was in use after a garbage collection:
+
+| Input | Sequence | Repeat blocks | Time, 4.7.0 → 4.8.0 | Memory, 4.7.0 → 4.8.0 |
+|---|---|---|---|---|
+| Chromosome 3 | 198 Mb | 211,000 | 42 → 32 s | 1.4 → 1.0 GB |
+| Chromosomes 19, 20 and 22, `-joint` | 174 Mb | 139,000 | 74 → 49 s | 1.6 → 1.4 GB |
+| Chromosomes 17–22, `-joint` | 384 Mb | 295,000 | 216 → 112 s | 2.6 → 1.9 GB |
+| Chromosomes 13–22, `-joint` | 798 Mb | 960,000 | 818 → 325 s | 4.6 → 2.6 GB |
+
+The three `-joint` runs also completed with `-Xmx650m`, `-Xmx1150m` and `-Xmx2300m`, the last in 339 s.
 
 #### Choosing a measure
 
@@ -1013,6 +1022,13 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 ---
 
 ## Release notes
+
+**4.8.0** — Large comparative runs are up to 2.5 times faster and need up to 44 % less memory. The results are those of 4.7.0.
+
+- *Clustering.* The time grew much faster than the number of repeat blocks. Now many family seeds are compared at a time on all processor cores, most pairs of blocks are decided without reading their sequence, and a comparison no longer costs more when the seed is long. `-joint` on human chromosomes 13–22 (798 Mb, 960,000 blocks) takes 325 s instead of 818 s.
+- *Memory.* The k-mer index takes half the memory, and the short tandem repeats no longer take a byte per base. The same run holds at most 2.6 GB instead of 4.6 GB and completes with `-Xmx2300m`.
+- *`-maskonly`* now also works with `-collate` and `-joint`, which ignored it without notice and ran in full. With `-joint` the files are masked by their shared k-mer table.
+- Short sequences and small sets of genomes take as long as before.
 
 **4.7.0** — Repeats are found on all processor cores and in about half the memory. The results are those of 4.6.1, with one exception given below.
 
