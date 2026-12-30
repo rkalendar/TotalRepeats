@@ -157,6 +157,7 @@ public final class TestRunner {
         guard("LongCountSet", LongCountSetTest::run);
         guard("RepeatedKmers", RepeatedKmersTest::run);
         guard("MaskResult", MaskResultTest::run);
+        guard("MaskWriter", MaskWriterTest::run);
         guard("MaskingSequence", MaskingSequenceTest::run);
         guard("MaskingPairwiseAlignmentSequence", MaskingPairwiseAlignmentSequenceTest::run);
         guard("KmerIndex", KmerIndexTest::run);

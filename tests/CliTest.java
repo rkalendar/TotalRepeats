@@ -36,6 +36,7 @@ final class CliTest {
             extract(tmp);
             familyAlignment(tmp);
             combinedNames(tmp);
+            maskingTimes(tmp);
             readBack(tmp);
             library(tmp);
             pairwise(tmp);
@@ -302,6 +303,63 @@ final class CliTest {
         Path again = Files.createDirectories(tmp.resolve("names-combinemask"));
         String log = runMain(tmp.resolve("names-joint-maskonly").toString(), "-combinemask", "-maskonly", "-out=" + again);
         TestRunner.ok("-combinemask clusters whether or not -maskonly is given", log.contains("Clustering started"));
+    }
+
+    // ── The masking time in the reports ─────────────────────────────────────
+
+    /**
+     * Regression: the reports of -joint said 0 seconds, and those of -collate all gave the
+     * time of the last file. A masker that waits makes the times of short sequences differ.
+     */
+    private static void maskingTimes(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("times"));
+        String[] files = {dir.resolve("a").toString(), dir.resolve("b").toString(), dir.resolve("c").toString()};
+        String[] seqs = {withRepeats(51, 4), withRepeats(52, 4), withRepeats(53, 4)};
+        TotalRepeatsSearching s = new TotalRepeatsSearching();
+        s.SetRepeatLen(19, 80, 19);
+        s.SetFileNames(files);
+        s.SetReportFile(dir.resolve("report").toString());
+
+        int[] wait = {1050, 500, 500};
+        int[] turn = {0};
+        s.SetMasker(() -> slowMasker(wait[turn[0]++]));
+        s.SetSequences(seqs.clone(), new String[]{"a", "b", "c"});
+        String log = capture(() -> s.RunSynchronizingClassification(1, true));
+        java.util.List<String> shown = log.lines().filter(x -> x.startsWith("Masking time taken: ")).toList();
+        TestRunner.eq("-collate gives each report the masking time of its own file", shown.toString(),
+                java.util.List.of(maskingTime(files[0]), maskingTime(files[1]), maskingTime(files[2])).toString());
+        TestRunner.ok("-collate: the first file was the slow one: " + shown, seconds(shown.get(0)) >= 1);
+        String all = maskingTime(dir.resolve("report").toString());
+        TestRunner.ok("-collate gives the combined report the time of all files: " + all, seconds(all) >= 2);
+
+        s.SetMasker(() -> slowMasker(1050));
+        s.SetSequences(seqs.clone(), new String[]{"a", "b", "c"});
+        log = capture(() -> s.RunCombining(1, true));
+        all = maskingTime(dir.resolve("report").toString());
+        TestRunner.ok("-joint gives the combined report the time of the shared masking: " + all,
+                seconds(all) >= 1 && log.contains("\n" + all));
+        TestRunner.eq("-joint gives every file the time of the shared masking", java.util.List.of(all, all, all).toString(),
+                java.util.List.of(maskingTime(files[0]), maskingTime(files[1]), maskingTime(files[2])).toString());
+    }
+
+    /** The default masker, which first waits for {@code ms} milliseconds. */
+    private static RepeatMasker slowMasker(int ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+        return new MaskingSequence();
+    }
+
+    /** The masking time that the annotation table of a file gives, as it is printed. */
+    private static String maskingTime(String file) throws Exception {
+        return Files.readAllLines(Path.of(file + ".gff"), UTF_8).stream()
+                .filter(x -> x.startsWith("#Masking time taken: ")).findFirst().orElse("#none").substring(1);
+    }
+
+    private static long seconds(String line) {
+        return Long.parseLong(line.replaceAll("\\D", ""));
     }
 
     // ── -amask: the same rules and reports as the default masker ────────────
@@ -581,6 +639,16 @@ final class CliTest {
 
     /** Runs {@code TotalRepeats.main} with stdout and stderr captured. */
     private static String runMain(String... args) throws Exception {
+        return capture(() -> lastStatus = TotalRepeats.run(args));
+    }
+
+    private interface Body {
+
+        void run() throws Exception;
+    }
+
+    /** What {@code body} prints. */
+    private static String capture(Body body) throws Exception {
         PrintStream oldOut = System.out;
         PrintStream oldErr = System.err;
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
@@ -588,7 +656,7 @@ final class CliTest {
         try {
             System.setOut(cap);
             System.setErr(cap);
-            lastStatus = TotalRepeats.run(args);
+            body.run();
         } finally {
             cap.flush();
             System.setOut(oldOut);

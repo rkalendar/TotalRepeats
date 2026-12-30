@@ -1,9 +1,15 @@
+import java.awt.Color;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.CRC32;
+import java.util.zip.Inflater;
 import javax.imageio.ImageIO;
 
 /** The PNG writer of the figures, read back with the JDK's own PNG reader. */
@@ -20,13 +26,37 @@ final class PngWriterTest {
             // every bit depth and the step from palette to 24-bit colour
             int[] colours = {1, 2, 3, 4, 5, 16, 17, 256, 257, 3000};
             int[] depth = {1, 1, 2, 2, 4, 4, 8, 8, 24, 24};
+            boolean sound = true;
             for (int t = 0; t < colours.length; t++) {
                 BufferedImage image = image(rnd, 131, 60, colours[t]);
                 write(image, file, 1 + t * 7);      // strips of 1, 8, 15 ... 64 rows
                 BufferedImage back = ImageIO.read(file);
                 TestRunner.eq(colours[t] + " colours: pixels read back", 0, differing(image, back));
                 TestRunner.eq(colours[t] + " colours: bits per pixel", depth[t], back.getColorModel().getPixelSize());
+                sound &= sound(file);
             }
+            TestRunner.ok("the compressed data and its checksum are sound at every depth", sound);
+
+            // colours announced by the caller: all of them, and one too few
+            BufferedImage image = image(rnd, 131, 60, 6);
+            Color[] known = new Color[6];
+            for (int i = 0; i < known.length; i++) {
+                known[i] = new Color(i * 5003 + 77);
+            }
+            int[] calls = {0, 0};
+            for (int t = 0; t < 2; t++) {
+                AtomicInteger n = new AtomicInteger();
+                PngWriter.write(131, 60, 47244, file, (g, top, bottom) -> {
+                    n.incrementAndGet();
+                    g.drawImage(image, 0, 0, null);
+                }, 7, Arrays.copyOf(known, 6 - t));
+                calls[t] = n.get();
+                TestRunner.eq((6 - t) + " of 6 colours announced: pixels read back", 0, differing(image, ImageIO.read(file)));
+                sound &= sound(file);
+            }
+            TestRunner.eq("with all colours announced each strip is drawn once", 9, calls[0]);
+            TestRunner.ok("both files are sound", sound);
+
             BufferedImage dot = image(rnd, 1, 1, 1);
             write(dot, file, 5);
             TestRunner.eq("a single pixel", 0, differing(dot, ImageIO.read(file)));
@@ -43,6 +73,44 @@ final class PngWriterTest {
     private static void write(BufferedImage image, File file, int stripRows) throws java.io.IOException {
         PngWriter.write(image.getWidth(), image.getHeight(), 47244, file,
                 (g, top, bottom) -> g.drawImage(image, 0, 0, null), stripRows);
+    }
+
+    /** Whether the image data of the file is one complete zlib stream, with the right checksum, of all rows. */
+    private static boolean sound(File file) throws Exception {
+        ByteBuffer b = ByteBuffer.wrap(Files.readAllBytes(file.toPath())).position(8);
+        ByteArrayOutputStream data = new ByteArrayOutputStream();
+        long expected = 0;
+        while (b.hasRemaining()) {
+            byte[] chunk = new byte[b.getInt()], name = new byte[4];
+            b.get(name).get(chunk);
+            CRC32 crc = new CRC32();
+            crc.update(name);
+            crc.update(chunk);
+            if ((int) crc.getValue() != b.getInt()) {
+                return false;
+            }
+            switch (new String(name, StandardCharsets.US_ASCII)) {
+                case "IHDR" -> {
+                    int bits = chunk[8] * (chunk[9] == 2 ? 3 : 1);
+                    ByteBuffer size = ByteBuffer.wrap(chunk);
+                    int w = size.getInt(), h = size.getInt();
+                    expected = h * (1 + (w * (long) bits + 7) / 8);
+                }
+                case "IDAT" -> data.write(chunk);
+                default -> {
+                }
+            }
+        }
+        Inflater inflater = new Inflater();                   // throws on a wrong checksum
+        try {
+            inflater.setInput(data.toByteArray());
+            byte[] buf = new byte[1 << 16];
+            while (!inflater.finished() && inflater.inflate(buf) > 0) {
+            }
+            return inflater.finished() && inflater.getRemaining() == 0 && inflater.getBytesWritten() == expected;
+        } finally {
+            inflater.end();
+        }
     }
 
     /** Exactly {@code colours} colours; every third row repeats the one above. */

@@ -73,6 +73,19 @@ final class FastaReaderTest {
         TestRunner.ok("prose is not read as a sequence", prose.isEmpty());
         TestRunner.eq("and has no residues", 0, prose.getTotalResidues());
 
+        // long lines are taken in pieces of 8192 residues
+        StringBuilder text = new StringBuilder(">long\n"), residues = new StringBuilder();
+        for (int len : new int[]{8191, 8192, 8193, 20_000}) {
+            for (int i = 0; i < len; i++) {
+                text.append("ACGTN".charAt((i * 7 + i / 5) % 5)).append(i % 1000 == 0 ? " " : "");
+                residues.append("acgtn".charAt((i * 7 + i / 5) % 5));
+            }
+            text.append("\n");
+        }
+        FastaReader lines = FastaReader.fromString(text.toString());
+        TestRunner.eq("long lines are read in full", residues.toString(), lines.getSequences().get(0));
+        TestRunner.eq("and counted", residues.length(), lines.getTotalResidues());
+
         // ── accessors are unmodifiable, so callers cannot corrupt the reader ──
         List<String> seqs = r.getSequences();
         TestRunner.throwsEx("getSequences() is unmodifiable",
