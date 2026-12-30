@@ -26,7 +26,7 @@ final class RepeatedKmersTest {
             found += repeated;
             // in one pass, and in 2, 8 and 64 of them
             for (long perPass : new long[]{1 << 20, 40000, 6000, 800}) {
-                RepeatedKmers r = RepeatedKmers.of(seqs, k, perPass);
+                RepeatedKmers r = RepeatedKmers.of(seqs, null, k, perPass);
                 boolean same = r.size() == repeated;
                 for (Map.Entry<Long, Integer> e : count.entrySet()) {
                     same &= r.contains(e.getKey()) == (e.getValue() > 1);
@@ -40,6 +40,7 @@ final class RepeatedKmersTest {
         }
         TestRunner.eq("repeated k-mers of both strands, in one or more passes", "", bad.toString());
         TestRunner.ok("the fixture has repeated k-mers: " + found, found > 3000);
+        groups(seqs);
         TestRunner.eq("no sequence", 0L, RepeatedKmers.of(new String[0], 19).size());
         TestRunner.ok("no k-mer is found in an empty set", !RepeatedKmers.of(new String[]{"acgt"}, 19).contains(0));
         String far = "acgtacgtacgtacgtacg";
@@ -78,6 +79,36 @@ final class RepeatedKmersTest {
             whole |= blocks[i] <= 131000 && blocks[i] + blocks[i + 1] >= 131200;
         }
         TestRunner.ok("an STR across two stretches is found whole", whole);
+    }
+
+    /** The k-mers that occur in two groups of sequences, against a plain count of every group. */
+    private static void groups(String[] seqs) {
+        StringBuilder bad = new StringBuilder();
+        long between = 0;
+        long within = 0;
+        for (int[] group : new int[][]{{0, 1, 2, 3, 4}, {0, 0, 0, 1, 1}, {0, 0, 1, 1, 0}, {0, 0, 0, 0, 0}}) {
+            for (int k : new int[]{1, 4, 9, 12, 19, 21}) {
+                Map<Long, Integer> groups = new HashMap<>();
+                for (int g = 0; g < 5; g++) {
+                    final int own = g;
+                    String[] its = java.util.stream.IntStream.range(0, 5).filter(i -> group[i] == own).mapToObj(i -> seqs[i]).toArray(String[]::new);
+                    plain(its, k).keySet().forEach(code -> groups.merge(code, 1, Integer::sum));
+                }
+                long shared = groups.values().stream().filter(n -> n > 1).count();
+                between += shared;
+                for (long perPass : new long[]{1 << 20, 6000, 800}) {
+                    RepeatedKmers r = RepeatedKmers.of(seqs, group, k, perPass);
+                    boolean same = r.size() == shared;
+                    for (Map.Entry<Long, Integer> e : groups.entrySet()) {
+                        same &= r.contains(e.getKey()) == (e.getValue() > 1);
+                    }
+                    bad.append(same ? "" : k + "/" + perPass + " ");
+                }
+                within += RepeatedKmers.of(seqs, k).size() - shared;
+            }
+        }
+        TestRunner.eq("k-mers of at least two groups, in one or more passes", "", bad.toString());
+        TestRunner.ok("the fixture has k-mers of two groups and of one: " + between + ", " + within, between > 1000 && within > 1000);
     }
 
     /** The canonical code of every window without a gap, with the number of times it stands on either strand. */

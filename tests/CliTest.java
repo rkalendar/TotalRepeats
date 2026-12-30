@@ -4,6 +4,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
 import java.util.Random;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -35,8 +37,17 @@ final class CliTest {
             multiFasta(tmp);
             extract(tmp);
             familyAlignment(tmp);
+            familyTable(tmp);
+            browserTracks(tmp);
+            compressed(tmp);
+            languages(tmp);
+            landscape(tmp);
+            sensitive(tmp);
+            homology(tmp);
+            between(tmp);
             combinedNames(tmp);
             maskingTimes(tmp);
+            combinedCoverage(tmp);
             readBack(tmp);
             library(tmp);
             pairwise(tmp);
@@ -125,6 +136,9 @@ final class CliTest {
         Files.writeString(dir.resolve("g.fasta.png"), "not really a png", UTF_8);
         Files.writeString(dir.resolve("g.fasta.svg"), "<svg/>", UTF_8);
         Files.writeString(dir.resolve("report_pangenome.txt"), "core\n", UTF_8);
+        Files.writeString(dir.resolve("g.fasta_1.families.tsv"), "ClusterID\tRepeat\n", UTF_8);
+        Files.writeString(dir.resolve("g.fasta_1.gff3"), "##gff-version 3\n", UTF_8);
+        Files.writeString(dir.resolve("g.fasta_1.bed"), "g\t0\t9\n", UTF_8);
         // -extunique writes FASTA-shaped records under .report, so an unfiltered
         // rerun would read them straight back in.
         Files.writeString(dir.resolve("g.fasta.report"), ">1-4\nacgt\n", UTF_8);
@@ -132,19 +146,19 @@ final class CliTest {
 
         String log = runMain(dir.toString(), "-maskonly", "-out=" + out);
         TestRunner.ok("previous output is skipped in a normal run",
-                log.contains("Skipped 6 previously generated output file(s)"));
+                log.contains("Skipped 9 previously generated output file(s)"));
         TestRunner.ok("the .report of -extunique is not read back as input",
-                log.contains("Skipped 6"));
+                log.contains("Skipped 9"));
 
         // -readmask consumes .msk, so that one must NOT be skipped
         String log2 = runMain(dir.toString(), "-readmask", "-out=" + out);
         TestRunner.ok("readmask keeps .msk as input",
-                log2.contains("Skipped 5 previously generated output file(s)"));
+                log2.contains("Skipped 8 previously generated output file(s)"));
 
         // -readgff consumes .gff
         String log3 = runMain(dir.toString(), "-readgff", "-out=" + out);
         TestRunner.ok("readgff keeps .gff as input",
-                log3.contains("Skipped 5 previously generated output file(s)"));
+                log3.contains("Skipped 8 previously generated output file(s)"));
 
         // a folder holding nothing but old output is reported, not analysed
         Path onlyOut = Files.createDirectories(tmp.resolve("onlyout"));
@@ -265,6 +279,529 @@ final class CliTest {
 
     // ── Combined runs: a file without sequences must not shift the names ────
 
+    /** The family table agrees with the annotation table, in a single and in a comparative run. */
+    private static void familyTable(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("families_in"));
+        Path in = dir.resolve("m.fasta");
+        String unit = withRepeats(21, 1).substring(0, 170);
+        Files.writeString(in, ">rec1\n" + withRepeats(7, 6) + unit.repeat(12) + "\n", UTF_8);
+        Path out = Files.createDirectories(tmp.resolve("families_out"));
+        String log = runMain(in.toString(), "-out=" + out);
+        java.util.List<String> table = Files.readAllLines(out.resolve("m.fasta_1.families.tsv"), UTF_8);
+        TestRunner.eq("the family table is the annotation table summed up",
+                sums(rowsOf(out.resolve("m.fasta_1.gff"))), sumsOf(table));
+        TestRunner.ok("an array that is a single block is found among the unclustered", table.stream().map(l -> l.split("\t"))
+                .anyMatch(c -> c[1].equals("UCRP") && Long.parseLong(c[8]) >= 2000));
+        TestRunner.ok("the families are summed up on the console", log.contains("Repeat families: "));
+
+        Files.writeString(dir.resolve("n.fasta"), ">rec2\n" + sharing(7, 8, 4) + "\n", UTF_8);
+        for (String mode : new String[]{"-joint", "-collate"}) {
+            Path joint = Files.createDirectories(tmp.resolve("families" + mode));
+            runMain(dir.toString(), mode, "-out=" + joint);
+            java.util.List<Path> tables;
+            try (var walk = Files.walk(joint)) {
+                tables = walk.filter(f -> f.toString().endsWith(".families.tsv")).toList();
+            }
+            TestRunner.eq(mode + " writes one table for all files", 1, tables.size());
+            String report = tables.get(0).toString().replace(".families.tsv", ".gff");
+            TestRunner.eq(mode + ": the table is the combined annotation table summed up",
+                    sums(rowsOf(Path.of(report))), sumsOf(Files.readAllLines(tables.get(0), UTF_8)));
+        }
+        Path mask = Files.createDirectories(tmp.resolve("families_mask"));
+        runMain(in.toString(), "-maskonly", "-out=" + mask);
+        TestRunner.ok("-maskonly writes no family table", !Files.exists(mask.resolve("m.fasta_1.families.tsv")));
+    }
+
+    /** -gff3 and -bed hold the blocks of each annotation table, in every mode that writes one. */
+    private static void browserTracks(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("tracks_in"));
+        Files.writeString(dir.resolve("m.fasta"), ">rec1 first\n" + withRepeats(7, 6) + "ca".repeat(100) + randomDna(new Random(2), 90)
+                + "\n>rec2 second\n" + diverged(8) + "\n", UTF_8);
+        Files.writeString(dir.resolve("n.fasta"), ">rec3\n" + sharing(7, 8, 4) + "\n", UTF_8);
+        for (String mode : new String[]{"", "-joint", "-collate", "-combinemask", "-readmask"}) {
+            Path in = dir;
+            if (mode.equals("-combinemask") || mode.equals("-readmask")) {
+                in = Files.createDirectories(tmp.resolve("tracks_masks"));
+                for (String f : new String[]{"m.fasta_1", "m.fasta_2", "n.fasta"}) {
+                    Files.copy(tmp.resolve("tracks_out").resolve(f + ".msk"), in.resolve(f + ".msk"),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+            Path out = Files.createDirectories(tmp.resolve("tracks_out" + mode));
+            String log = mode.isEmpty() ? runMain(in.toString(), "-gff3", "-bed", "-out=" + out)
+                    : runMain(in.toString(), mode, "-gff3", "-bed", "-out=" + out);
+            int tables = 0;
+            int same = 0;
+            java.util.List<Path> all;
+            try (var walk = Files.walk(out)) {
+                all = walk.filter(f -> f.toString().endsWith(".gff")).toList();
+            }
+            for (Path table : all) {
+                String base = table.toString().replaceAll("\\.gff$", "");
+                if (!Files.exists(Path.of(base + ".gff3"))) {
+                    TestRunner.ok(mode + ": only the combined table has no tracks", base.contains("report"));
+                    continue;
+                }
+                tables++;
+                java.util.List<String> blocks = rowsOf(table).stream().map(r -> r.split("\t"))
+                        .filter(c -> c.length > 6 && !c[0].equals("Seqid"))
+                        .map(c -> c[0] + " " + c[3] + " " + c[4] + " " + (c[1].equals("CRP") ? "family_" + c[2] + c[6] : c[1] + "."))
+                        .sorted().toList();
+                java.util.List<String> gff3 = rowsOf(Path.of(base + ".gff3")).stream().map(r -> r.split("\t"))
+                        .map(c -> c[0] + " " + c[3] + " " + c[4] + " " + c[8].replaceAll("Name=([^;]*).*", "$1") + c[6]).sorted().toList();
+                java.util.List<String> bed = Files.readAllLines(Path.of(base + ".bed"), UTF_8).stream().map(r -> r.split("\t"))
+                        .map(c -> c[0] + " " + (Long.parseLong(c[1]) + 1) + " " + c[2] + " " + c[3] + c[5]).sorted().toList();
+                if (!blocks.isEmpty() && blocks.equals(gff3) && blocks.equals(bed)) {
+                    same++;
+                }
+            }
+            TestRunner.eq("tracks of three records " + mode, 3, tables);
+            TestRunner.eq("they hold the blocks of the tables " + mode, 3, same);
+            TestRunner.ok("the options are known " + mode, !log.contains("unrecognized option") && !log.contains("no effect"));
+        }
+        Path plain = Files.createDirectories(tmp.resolve("tracks_plain"));
+        runMain(dir.resolve("n.fasta").toString(), "-out=" + plain);
+        try (var walk = Files.walk(plain)) {
+            TestRunner.ok("no tracks without the options",
+                    walk.noneMatch(f -> f.toString().endsWith(".gff3") || f.toString().endsWith(".bed")));
+        }
+    }
+
+    /** Every mode gives the same from a compressed file as from the file itself. */
+    private static void compressed(Path tmp) throws Exception {
+        Path plain = Files.createDirectories(tmp.resolve("gz_plain"));
+        Path packed = Files.createDirectories(tmp.resolve("gz_packed"));
+        String shared = diverged(8);
+        Files.writeString(plain.resolve("a.fasta"), ">r1 first\n" + shared + "\n>r2\n" + withRepeats(7, 6) + "\n", UTF_8);
+        Files.writeString(plain.resolve("b.fasta"), ">r3\n" + randomDna(new Random(3), 500) + shared + "\n", UTF_8);
+        pack(plain, packed);
+        Path lib = Files.createDirectories(tmp.resolve("gz_lib"));
+        Files.writeString(lib.resolve("l.fa"), ">entry\n" + shared.substring(0, 400) + "\n", UTF_8);
+        pack(lib, lib);
+        for (String mode : new String[]{"-gff3", "-joint", "-collate", "-homology", "-extract"}) {
+            same(tmp, mode, plain, packed, mode, "-lib=" + lib.resolve("l.fa"));
+        }
+
+        // what a run wrote, as the input of the modes that read it
+        Path masks = Files.createDirectories(tmp.resolve("gz_masks"));
+        Path tables = Files.createDirectories(tmp.resolve("gz_tables"));
+        runMain(plain.toString(), "-out=" + masks);
+        try (var files = Files.list(masks)) {
+            for (Path f : files.toList()) {
+                if (f.toString().endsWith(".gff")) {
+                    Files.move(f, tables.resolve(f.getFileName()));
+                } else if (!f.toString().endsWith(".msk")) {
+                    Files.delete(f);
+                }
+            }
+        }
+        for (String mode : new String[]{"-readmask", "-combinemask", "-extunique"}) {
+            same(tmp, mode, masks, pack(masks, tmp.resolve("gz_masks_packed")), mode);
+        }
+        same(tmp, "-readgff", tables, pack(tables, tmp.resolve("gz_tables_packed")), "-readgff");
+
+        Path pairs = Files.createDirectories(tmp.resolve("gz_pairs"));
+        Files.writeString(pairs.resolve("m1"), ">m\nACgtacGTAC\n", UTF_8);
+        Files.writeString(pairs.resolve("m2"), ">m\nACGtacgTAC\n", UTF_8);
+        Files.writeString(pairs.resolve("list.txt"), "m1 m2\n", UTF_8);
+        Path pairsPacked = pack(pairs, tmp.resolve("gz_pairs_packed"));
+        Files.writeString(pairsPacked.resolve("list.txt"), "m1.gz m2.gz\n", UTF_8);
+        for (Path p : new Path[]{pairs, pairsPacked}) {
+            runMain(p.resolve("list.txt").toString(), "-maskscomp");
+        }
+        TestRunner.eq("-maskscomp of compressed masks", Files.readAllLines(pairs.resolve("result.txt")).getLast(),
+                Files.readAllLines(pairsPacked.resolve("result.txt")).getLast());
+
+        // compressed and indexed outputs are outputs all the same
+        Path mixed = pack(plain, tmp.resolve("gz_mixed"));
+        for (String f : new String[]{"a.fasta.msk.gz", "a.fasta_1.gff.gz", "a.fasta_1.gff3.gz", "a.fasta_1.gff3.gz.tbi", "a.fasta_1.bed.gz"}) {
+            Files.write(mixed.resolve(f), InputFileTest.gzip(new byte[]{'x'}, 0, 1));
+        }
+        TestRunner.ok("compressed outputs are skipped", runMain(mixed.toString(), "-maskonly",
+                "-out=" + Files.createDirectories(tmp.resolve("gz_mixed_out"))).contains("Skipped 5 previously"));
+
+        Path half = mixed.resolve("half.fa.gz");
+        byte[] whole = Files.readAllBytes(packed.resolve("a.fasta.gz"));
+        Files.write(half, java.util.Arrays.copyOf(whole, whole.length / 2));
+        TestRunner.eq("half of a compressed file exits with 1", 1, status(half.toString(), "-out=" + mixed));
+        TestRunner.ok("and gives no results", !Files.exists(mixed.resolve("half.fa.gz_1.gff")));
+    }
+
+    /** The output files do not depend on the language of the system, nor do the options. */
+    private static void languages(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("lang"));
+        Files.writeString(dir.resolve("a.fasta"), ">r1\n" + diverged(8) + "n".repeat(30) + diverged(9) + "\n", UTF_8);
+        Files.writeString(dir.resolve("b.fasta"), ">r2\n" + diverged(9) + "\n", UTF_8);
+        java.util.Locale before = java.util.Locale.getDefault();
+        try {
+            for (String mode : new String[]{"-GFF3", "-COLLATE", "-JOINT"}) {
+                java.util.Map<String, String> want = null;
+                for (String tag : new String[]{"en", "ru", "tr", "ar-EG-u-nu-arab"}) {
+                    java.util.Locale.setDefault(java.util.Locale.forLanguageTag(tag));
+                    Path out = Files.createDirectories(tmp.resolve("lang" + mode + tag));
+                    String log = runMain(dir.toString(), mode, "-IMGX=5", "-LANDSCAPE", "-out=" + out);
+                    java.util.Map<String, String> files = outputs(out, dir);
+                    if (want == null) {
+                        want = files;
+                        TestRunner.ok("percentages with a point " + mode, files.entrySet().stream().anyMatch(
+                                f -> f.getKey().endsWith(".gff") && f.getValue().matches("(?s).*coverage by repeats=\\d+\\.\\d\\d%.*")));
+                    } else {
+                        TestRunner.eq("the same files in every language " + mode + " " + tag, "", difference(want, files));
+                        TestRunner.ok("the options are known " + mode + " " + tag, !log.contains("unrecognized option"));
+                        TestRunner.ok("no comma in a percentage " + mode + " " + tag, !log.matches("(?s).*\\D,\\d+%.*|.*\\d,\\d+%.*"));
+                    }
+                }
+            }
+        } finally {
+            java.util.Locale.setDefault(before);
+        }
+    }
+
+    /** -landscape: its tables agree with the family table and with each other, and nothing else changes. */
+    private static void landscape(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("land_in"));
+        Files.writeString(dir.resolve("a.fasta"), ">r1\n" + diverged(8) + "\n", UTF_8);
+        Files.writeString(dir.resolve("b.fasta"), ">r2\n" + randomDna(new Random(3), 500) + diverged(8) + "\n", UTF_8);
+        for (String mode : new String[]{"-vector", "-joint", "-collate"}) {
+            Path plain = Files.createDirectories(tmp.resolve("land_plain" + mode));
+            Path out = Files.createDirectories(tmp.resolve("land_out" + mode));
+            runMain(dir.toString(), mode, "-out=" + plain);
+            String log = runMain(dir.toString(), mode, "-landscape", "-out=" + out);
+            java.util.Map<String, String> with = outputs(out, dir);
+            java.util.Map<String, String> without = outputs(plain, dir);
+            int figures = 0;
+            boolean agree = true;
+            for (String name : with.keySet()) {
+                if (!name.endsWith(".landscape.svg")) {
+                    continue;
+                }
+                figures++;
+                String base = name.replace(".landscape.svg", "");
+                java.util.List<String> families = with.get(base + ".families.tsv").lines().skip(1).map(l -> l.split("\t"))
+                        .filter(c -> Integer.parseInt(c[0]) > 2).map(c -> c[0] + " " + c[1] + " " + c[2] + " " + c[3]).toList();
+                java.util.List<String> divergence = with.get(base + ".divergence.tsv").lines().skip(1).map(l -> l.split("\t"))
+                        .map(c -> c[0] + " " + c[1] + " " + c[2] + " " + c[5]).toList();
+                long measured = with.get(base + ".divergence.tsv").lines().skip(1).mapToLong(l -> Long.parseLong(l.split("\t")[6])).sum();
+                long bins = with.get(base + ".landscape.tsv").lines().skip(1).map(l -> l.split("\t"))
+                        .mapToLong(c -> Long.parseLong(c[2]) + Long.parseLong(c[3])).sum();
+                agree &= divergence.size() > 2 && families.equals(divergence) && measured > 0 && Math.abs(measured - bins) <= 41;
+            }
+            TestRunner.eq("landscapes " + mode, mode.equals("-vector") ? 2 : 1, figures);
+            TestRunner.ok("the tables agree " + mode, agree);
+            with.keySet().removeIf(n -> n.contains(".landscape.") || n.contains(".divergence."));
+            TestRunner.eq("no other file changes " + mode, "", difference(without, with));
+            TestRunner.ok("the option is known " + mode, !log.contains("unrecognized option") && !log.contains("no effect"));
+            if (mode.equals("-vector")) {
+                double mean = Double.parseDouble(log.replaceAll("(?s).*?families, mean ([0-9.]+)%.*", "$1"));
+                // 5 % of the bases were drawn anew, a quarter of them the same as before: 3.75 %
+                TestRunner.ok("the mean of the console " + mean, mean > 2.5 && mean < 4.5);
+                Files.copy(out.resolve("a.fasta_1.divergence.tsv"), plain.resolve("x.divergence.tsv"));
+                Files.copy(out.resolve("a.fasta_1.landscape.tsv"), plain.resolve("x.landscape.tsv"));
+                TestRunner.ok("the tables are not read back as input",
+                        !runMain(plain.toString(), "-readmask", "-out=" + tmp.resolve("land_again")).contains("Target file: " + plain.resolve("x")));
+            }
+        }
+        TestRunner.ok("-landscape without families warns", runMain(dir.resolve("a.fasta").toString(), "-maskonly", "-landscape=5",
+                "-out=" + Files.createDirectories(tmp.resolve("land_none"))).contains("-landscape has no effect"));
+    }
+
+    /** -sensitive: more of old copies in every mode, and the mask, the coverage and the tables agree. */
+    private static void sensitive(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("sens_in"));
+        Random rnd = new Random(21);
+        String[] element = {randomDna(rnd, 900), randomDna(rnd, 700)};
+        for (String f : new String[]{"a", "b"}) {
+            StringBuilder sb = new StringBuilder();
+            for (int c = 0; c < 30; c++) {
+                sb.append(randomDna(rnd, 400)).append(c % 5 == 0 ? "ca".repeat(40) : "").append(mutate(rnd, element[c % 2], 0.16));
+            }
+            Files.writeString(dir.resolve(f + ".fa"), ">" + f + "\n" + sb + "n".repeat(50) + randomDna(rnd, 400) + "\n", UTF_8);
+        }
+        Path masks = Files.createDirectories(tmp.resolve("sens_masks"));
+        for (String mode : new String[]{"-vector", "-joint", "-collate", "-readmask", "-combinemask"}) {
+            boolean read = mode.endsWith("mask");
+            Path in = read ? masks : dir;
+            Path plain = Files.createDirectories(tmp.resolve("sens_plain" + mode));
+            Path out = Files.createDirectories(tmp.resolve("sens_out" + mode));
+            runMain(in.toString(), mode, "-out=" + plain);
+            String log = runMain(in.toString(), mode, "-sensitive", "-out=" + out);
+            boolean agree = true;
+            boolean more = true;
+            for (String f : new String[]{"a.fa", "b.fa"}) {
+                String table = f + (read ? ".msk" : "") + (mode.equals("-vector") || mode.equals("-readmask") ? "_1.gff" : ".gff");
+                String sequence = Files.readString(dir.resolve(f), UTF_8).split("\n")[1];
+                boolean[] before = covered(plain.resolve(table), sequence.length());
+                boolean[] after = covered(out.resolve(table), sequence.length());
+                int old = 0;
+                int now = 0;
+                for (int p = 0; p < sequence.length(); p++) {
+                    old += before[p] ? 1 : 0;
+                    now += after[p] ? 1 : 0;
+                    agree &= after[p] || !before[p];                  // nothing is lost
+                }
+                more &= now > 3 * old;
+                agree &= Math.abs(coverage(out.resolve(table))[1] - 100.0 * now / (sequence.length() - 50)) < 0.0051;
+                if (!read) {
+                    String mask = String.join("", Files.readAllLines(out.resolve(f + ".msk"), UTF_8).stream().filter(l -> !l.startsWith(">")).toList());
+                    boolean[] ssr = strs(out.resolve(table), sequence.length());
+                    for (int p = 0; p < sequence.length(); p++) {
+                        agree &= Character.isLowerCase(mask.charAt(p)) == (after[p] || ssr[p]);
+                    }
+                    if (mode.equals("-vector")) {
+                        Files.copy(plain.resolve(f + ".msk"), masks.resolve(f + ".msk"));
+                    }
+                }
+            }
+            TestRunner.ok("more of the old copies " + mode, more);
+            TestRunner.ok("nothing is lost, and mask, coverage and table agree " + mode, agree);
+            TestRunner.ok("the option is known " + mode, !log.contains("unrecognized option") && !log.contains("no effect"));
+        }
+        TestRunner.ok("-sensitive without families warns", runMain(dir.resolve("a.fa").toString(), "-maskonly", "-sensitive",
+                "-out=" + Files.createDirectories(tmp.resolve("sens_none"))).contains("-sensitive has no effect"));
+    }
+
+    /** The bases in the repeat blocks of an annotation table; a base in two blocks fails the test. */
+    private static boolean[] covered(Path table, int length) throws Exception {
+        return marked(table, length, false);
+    }
+
+    private static boolean[] strs(Path table, int length) throws Exception {
+        return marked(table, length, true);
+    }
+
+    private static boolean[] marked(Path table, int length, boolean str) throws Exception {
+        boolean[] in = new boolean[length];
+        for (String r : rowsOf(table)) {
+            String[] c = r.split("\t");
+            if (c.length > 6 && !c[0].equals("Seqid") && c[1].equals("STR") == str) {
+                for (int p = Integer.parseInt(c[3]) - 1; p < Integer.parseInt(c[4]); p++) {
+                    if (in[p]) {
+                        TestRunner.ok("blocks do not overlap in " + table.getFileName(), false);
+                    }
+                    in[p] = true;
+                }
+            }
+        }
+        return in;
+    }
+
+    /** -homology: exact percentages, what is masked and what -extunique makes of it, and the warnings. */
+    private static void homology(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("hom_in"));
+        Random rnd = new Random(31);
+        String shared = randomDna(rnd, 1000);
+        String own = randomDna(rnd, 700);
+        String str = "ca".repeat(50);
+        // 1000 shared + 1900 unique + 100 STR = 3000 known bases, with 500 N and 200 other codes
+        Files.writeString(dir.resolve("a.fa"), ">a\n" + randomDna(rnd, 900) + shared + own + "n".repeat(500) + randomDna(rnd, 200)
+                + str + randomDna(rnd, 100) + "ry".repeat(100) + "\n", UTF_8);
+        Files.writeString(dir.resolve("b.fa"), ">b\n" + randomDna(rnd, 1300) + Dna.ComplementDNA(shared) + randomDna(rnd, 700) + "\n", UTF_8);
+        Path out = Files.createDirectories(tmp.resolve("hom_out"));
+        String log = runMain(dir.toString(), "-homology", "-out=" + out);
+        long masked = lowerCase(out.resolve("a.fa.msk"));
+        TestRunner.ok("-homology masks the shared part and the STR only: " + masked, masked >= 1100 && masked < 1200);
+        TestRunner.eq("and the shared part on the other strand", 1000L, near(lowerCase(out.resolve("b.fa.msk")), 1000));
+        TestRunner.ok("-homology writes no figure or table", !Files.exists(out.resolve("a.fa.gff")) && !Files.exists(out.resolve("a.fa.png")));
+
+        // the percentages were cut to whole ones, and codes such as r and y were no gaps
+        Path joint = Files.createDirectories(tmp.resolve("hom_joint"));
+        String same = runMain(dir.toString(), "-joint", "-maskonly", "-out=" + joint);
+        for (String f : new String[]{"a.fa.msk", "b.fa.msk"}) {
+            TestRunner.eq("the masks are those of -joint: " + f, String.join("", Files.readAllLines(joint.resolve(f), UTF_8).stream().skip(1).toList()),
+                    String.join("", Files.readAllLines(out.resolve(f), UTF_8).stream().skip(1).toList()));
+        }
+        TestRunner.eq("the coverages are those of -joint", numbers(same, "Sequence coverage by repeats="), numbers(log, "Sequence coverage by total repeats="));
+        TestRunner.eq("so are those of the STRs", numbers(same, "Short tandem repeat (STR) sequence coverage="),
+                numbers(log, "Short tandem repeat (STR) sequence coverage="));
+        TestRunner.eq("and the gaps", numbers(same, "Sequence gap (bp)="), numbers(log, "Sequence gap (bp)="));
+        TestRunner.ok("gaps are N and the ambiguity codes", log.contains("Sequence gap (bp)=700 (18.9189%)"));
+        double coverage = Double.parseDouble(numbers(log, "Sequence coverage by total repeats=").replaceAll("^\\[|%.*", ""));
+        TestRunner.ok("the coverage is a share of the known bases, with decimals: " + coverage, Math.abs(coverage - 100.0 / 3) < 0.4);
+        TestRunner.ok("the header of the mask has the same number", Files.readString(out.resolve("a.fa.msk"), UTF_8)
+                .startsWith(">a TotalRepeats: Sequence coverage by repeats = " + String.format(Locale.ROOT, "%.2f", coverage) + "%"));
+
+        // the unique sequence written from that mask
+        runMain(out.toString(), "-extunique", "-out=" + out);
+        List<String> report = Files.readAllLines(out.resolve("a.fa.msk.report"), UTF_8);
+        String unique = String.join("", report.stream().skip(1).filter(l -> !l.startsWith(">")).toList());
+        TestRunner.eq("-extunique writes no N", 0L, unique.chars().filter(c -> c == 'N').count());
+        TestRunner.ok("a stretch ends before the N", unique.contains(own.substring(100).toUpperCase(Locale.ROOT)));
+        String sequence = String.join("", Files.readAllLines(out.resolve("a.fa.msk"), UTF_8).stream().skip(1).toList());
+        boolean agree = report.size() > 6;
+        for (int i = 1; i + 1 < report.size(); i += 2) {
+            String[] c = report.get(i).substring(1).split("-");
+            agree &= sequence.substring(Integer.parseInt(c[0]) - 1, Integer.parseInt(c[1])).equals(report.get(i + 1));
+        }
+        TestRunner.ok("the coordinates in the headers are those of the sequences", agree);
+
+        // options without effect are reported, no longer ignored in silence
+        Path lib = tmp.resolve("hom_lib.fa");
+        Files.writeString(lib, ">x\n" + own + "\n", UTF_8);
+        TestRunner.ok("-homology -lib warns", runMain(dir.toString(), "-homology", "-lib=" + lib, "-out=" + out).contains("-lib has no effect"));
+        TestRunner.ok("-joint -lib does not", !runMain(dir.toString(), "-joint", "-lib=" + lib, "-out=" + joint).contains("Warning"));
+        for (String mode : new String[]{"-homology", "-joint", "-collate", "-combinemask"}) {
+            Path one = Files.createDirectories(tmp.resolve("hom_one" + mode));
+            String l = runMain(dir.resolve("a.fa").toString(), mode, "-gff3", "-out=" + one);
+            TestRunner.ok(mode + " with one file warns, and only of that",
+                    l.contains(mode + " has no effect here") && l.split("Warning").length == 2);
+            TestRunner.ok(mode + " with one file is an ordinary run", Files.exists(one.resolve("a.fa_1.gff3")));
+        }
+    }
+
+    /** -homology=between: what other genomes have is masked, the repeats and STRs of one alone are not. */
+    private static void between(Path tmp) throws Exception {
+        TestRunner.eq("an STR is masked beside a shared block, or beside another such STR, on either side",
+                new int[]{60, 20, 90, 20, 330, 30, 380, 10}, TotalRepeatsSearching.besideBlocks(
+                        new int[]{0, 15, 60, 20, 90, 20, 330, 30, 380, 10, 420, 20}, new int[]{120, 200}, 25));
+        TestRunner.eq("one within a block too", new int[]{150, 20}, TotalRepeatsSearching.besideBlocks(new int[]{150, 20}, new int[]{100, 200}, 0));
+        TestRunner.eq("without blocks none is", new int[0], TotalRepeatsSearching.besideBlocks(new int[]{0, 20, 30, 20}, new int[0], 38));
+
+        Path dir = Files.createDirectories(tmp.resolve("btw_in"));
+        Random rnd = new Random(41);
+        String left = randomDna(rnd, 600);
+        String right = randomDna(rnd, 600);
+        String own = randomDna(rnd, 500);
+        String recordOwn = randomDna(rnd, 400);
+        String str = "ca".repeat(60);
+        String shared = left + str + right;
+        // a: its own repeat (twice in one record, and once more in the next), a lone STR, and the shared part
+        String[] a = {randomDna(rnd, 300) + own + randomDna(rnd, 300) + Dna.ComplementDNA(own) + randomDna(rnd, 300) + str + randomDna(rnd, 300) + shared
+                + randomDna(rnd, 300), randomDna(rnd, 200) + own + randomDna(rnd, 300) + recordOwn + randomDna(rnd, 200) + recordOwn + randomDna(rnd, 100)};
+        Files.writeString(dir.resolve("a.fa"), ">a1\n" + a[0] + "\n>a2\n" + a[1] + "\n", UTF_8);
+        Files.writeString(dir.resolve("b.fa"), ">b\n" + randomDna(rnd, 700) + Dna.ComplementDNA(shared) + randomDna(rnd, 400) + "\n", UTF_8);
+        for (String how : new String[]{"", "-amask"}) {
+            Path out = Files.createDirectories(tmp.resolve("btw_out" + how));
+            String log = runMain(dir.toString(), "-homology=between", how, "-out=" + out);
+            long first = lowerCase(out.resolve("a.fa_1_.msk"));
+            TestRunner.eq("the shared part and the STR in it are masked " + how, 1320L, near(first, 1320));
+            TestRunner.eq("in the other file too " + how, 1320L, near(lowerCase(out.resolve("b.fa.msk")), 1320));
+            TestRunner.eq("repeats between the records of one file are not " + how, 0L, lowerCase(out.resolve("a.fa_2_.msk")));
+            TestRunner.ok("the console names what is counted " + how, log.contains("in at least two of the 2 files") && !log.contains("Warning")
+                    && log.contains("Sequence shared with other genomes=0.00%"));
+            TestRunner.ok("so does the header of the mask " + how,
+                    Files.readString(out.resolve("a.fa_2_.msk"), UTF_8).startsWith(">a2 TotalRepeats: Sequence shared with other genomes = 0.00%"));
+
+            // with every record a genome of its own, the repeat of both records is shared
+            log = runMain(dir.toString(), "-homology=between", "-pangroup=record", how, "-out=" + out);
+            TestRunner.eq("-pangroup=record compares the records " + how, 500L, near(lowerCase(out.resolve("a.fa_2_.msk")), 500));
+            TestRunner.ok("and says so " + how, log.contains("in at least two of the 3 records"));
+        }
+        Path single = Files.createDirectories(tmp.resolve("btw_one"));
+        Files.copy(dir.resolve("a.fa"), single.resolve("a.fa"));
+        TestRunner.ok("the records are compared when there is one file",
+                runMain(single.toString(), "-homology=between", "-out=" + single).contains("in at least two of the 2 records"));
+        TestRunner.eq("and what both have is masked", 500L, near(lowerCase(single.resolve("a.fa_2_.msk")), 500));
+
+        Files.copy(dir.resolve("b.fa"), single.resolve("a.fa"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        TestRunner.ok("a single sequence has nothing to be compared with",
+                runMain(single.toString(), "-homology=between", "-out=" + single).contains("has nothing to compare"));
+
+        Path plain = Files.createDirectories(tmp.resolve("btw_plain"));
+        Path all = Files.createDirectories(tmp.resolve("btw_all"));
+        runMain(dir.toString(), "-homology", "-out=" + plain);
+        runMain(dir.toString(), "-homology=all", "-out=" + all);
+        TestRunner.ok("-homology=all is -homology", Files.mismatch(plain.resolve("a.fa_1_.msk"), all.resolve("a.fa_1_.msk")) == -1
+                && lowerCase(all.resolve("a.fa_1_.msk")) > 2300);
+        TestRunner.ok("an unknown value is reported", runMain(dir.toString(), "-homology=some", "-out=" + all).contains("-homology=some not recognised"));
+        TestRunner.ok("with one file as the input it warns", runMain(dir.resolve("b.fa").toString(), "-homology=between", "-maskonly", "-out=" + all)
+                .contains("-homology has no effect here"));
+    }
+
+    /** {@code want} when {@code got} is no more than 20 bases off: blocks may end a few chance matches later. */
+    private static long near(long got, long want) {
+        return Math.abs(got - want) <= 20 ? want : got;
+    }
+
+    /** What follows {@code label} on every line that begins with it. */
+    private static String numbers(String log, String label) {
+        return log.lines().filter(l -> l.startsWith(label)).map(l -> l.substring(label.length())).toList().toString();
+    }
+
+    /** Runs {@code args} on both folders and compares what they write. */
+    private static void same(Path tmp, String name, Path plain, Path packed, String... args) throws Exception {
+        java.util.List<java.util.Map<String, String>> results = new java.util.ArrayList<>();
+        for (Path in : new Path[]{plain, packed}) {
+            Path out = Files.createDirectories(tmp.resolve("gz_out" + name + "_" + in.getFileName()));
+            java.util.List<String> all = new java.util.ArrayList<>(java.util.List.of(in.toString()));
+            for (String a : args) {
+                all.add(in == packed && a.startsWith("-lib=") ? a + ".gz" : a);
+            }
+            all.add("-out=" + out);
+            TestRunner.eq(name + " ends well", 0, status(all.toArray(String[]::new)));
+            results.add(outputs(out, in));
+        }
+        TestRunner.ok(name + " writes files", !results.get(0).isEmpty());
+        TestRunner.eq(name + " of compressed files", "", difference(results.get(0), results.get(1)));
+    }
+
+    /** Compresses the files of {@code from} into {@code to}. */
+    private static Path pack(Path from, Path to) throws Exception {
+        Files.createDirectories(to);
+        try (var files = Files.list(from)) {
+            for (Path f : files.toList()) {
+                byte[] b = Files.readAllBytes(f);
+                Files.write(to.resolve(f.getFileName() + ".gz"), InputFileTest.gzip(b, 0, b.length));
+            }
+        }
+        return to;
+    }
+
+    /** The files of {@code out} without what differs between two equal runs: times, folders and .gz in names. */
+    private static java.util.Map<String, String> outputs(Path out, Path in) throws Exception {
+        java.util.Map<String, String> m = new java.util.TreeMap<>();
+        try (var files = Files.list(out)) {
+            for (Path f : files.toList()) {
+                String s = Files.readString(f, java.nio.charset.StandardCharsets.ISO_8859_1);
+                m.put(f.getFileName().toString().replace(".gz", ""), f.toString().endsWith(".png") ? s
+                        : s.replaceAll("(?im)^.*\\b(time|duration)\\b.*$", "").replace(out.toString(), "").replace(in.toString(), "")
+                                .replace(".gz", ""));
+            }
+        }
+        return m;
+    }
+
+    /** The names of the files that differ. */
+    private static String difference(java.util.Map<String, String> a, java.util.Map<String, String> b) {
+        java.util.Set<String> names = new java.util.TreeSet<>(a.keySet());
+        names.addAll(b.keySet());
+        names.removeIf(n -> java.util.Objects.equals(a.get(n), b.get(n)));
+        return String.join(" ", names);
+    }
+
+    /** Name, blocks, bases and longest block by ClusterID, from the rows of an annotation table. */
+    private static String sums(java.util.List<String> rows) {
+        java.util.Map<Integer, long[]> m = new java.util.TreeMap<>();
+        java.util.Map<Integer, String> name = new java.util.HashMap<>();
+        for (String r : rows) {
+            String[] c = r.split("\t");
+            if (c.length < 7 || c[0].equals("Seqid")) {
+                continue;
+            }
+            int id = Integer.parseInt(c[2]);
+            long length = Long.parseLong(c[5]);
+            long[] v = m.computeIfAbsent(id, k -> new long[3]);
+            v[0]++;
+            v[1] += length;
+            v[2] = Math.max(v[2], length);
+            name.put(id, c[1]);
+        }
+        StringBuilder s = new StringBuilder();
+        m.forEach((id, v) -> s.append(id).append(' ').append(name.get(id)).append(' ')
+                .append(java.util.Arrays.toString(v)).append('\n'));
+        return s.toString();
+    }
+
+    /** The same from a family table. */
+    private static String sumsOf(java.util.List<String> table) {
+        StringBuilder s = new StringBuilder();
+        for (String l : table.subList(1, table.size())) {
+            String[] c = l.split("\t");
+            s.append(c[0]).append(' ').append(c[1]).append(" [").append(c[2]).append(", ").append(c[3])
+                    .append(", ").append(c[7]).append("]\n");
+        }
+        return s.toString();
+    }
+
     private static void combinedNames(Path tmp) throws Exception {
         Path dir = Files.createDirectories(tmp.resolve("names"));
         Files.writeString(dir.resolve("a.fa"), ">ra\n" + withRepeats(21, 4) + "\n", UTF_8);
@@ -362,6 +899,70 @@ final class CliTest {
         return Long.parseLong(line.replaceAll("\\D", ""));
     }
 
+    /** The header of the combined report is about all files, not about the last one. */
+    private static void combinedCoverage(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("coverage"));
+        Random rnd = new Random(61);
+        String gap = "n".repeat(700);
+        Files.writeString(dir.resolve("a.fa"), ">a\n" + withRepeats(61, 9) + "ca".repeat(150) + randomDna(rnd, 200) + "\n", UTF_8);
+        Files.writeString(dir.resolve("b.fa"), ">b\n" + randomDna(rnd, 1500) + gap + withRepeats(62, 3) + "\n", UTF_8);
+        Files.writeString(dir.resolve("c.fa"), ">c\n" + randomDna(rnd, 9000) + withRepeats(63, 2) + "\n", UTF_8);
+        Path masks = Files.createDirectories(tmp.resolve("coverage_masks"));
+        double[] collated = null;
+        for (String mode : new String[]{"-collate", "-joint", "-combinemask"}) {
+            Path out = Files.createDirectories(tmp.resolve("coverage" + mode));
+            Path in = mode.equals("-combinemask") ? masks : dir;
+            String log = runMain(in.toString(), mode, "-out=" + out);
+            double[] all = null;
+            double[] sum = new double[4];
+            double last = 0;
+            try (var walk = Files.walk(out)) {
+                for (Path p : walk.filter(f -> f.toString().endsWith(".gff")).sorted().toList()) {
+                    double[] h = coverage(p);
+                    if (!p.getFileName().toString().matches("[abc]\\..*")) {
+                        all = h;
+                        continue;
+                    }
+                    sum[0] += h[0];
+                    sum[1] += h[1] * (h[0] - h[3]);
+                    sum[2] += h[2] * (h[0] - h[3]);
+                    sum[3] += h[3];
+                    last = h[1];
+                }
+            }
+            double known = sum[0] - sum[3];
+            TestRunner.ok(mode + ": coverage of all files " + java.util.Arrays.toString(all), all != null
+                    && all[0] == sum[0] && Math.abs(all[1] - sum[1] / known) < 0.011
+                    && Math.abs(all[2] - sum[2] / known) < 0.011 && all[2] > 0 && all[3] == sum[3] && all[3] == 700
+                    && Math.abs(all[1] - last) > 1);
+            if (mode.equals("-collate")) {
+                collated = all;
+            } else if (mode.equals("-combinemask")) {
+                TestRunner.eq("-combinemask gives the percentages of -collate",
+                        java.util.Arrays.toString(collated), java.util.Arrays.toString(all));
+            }
+            TestRunner.ok(mode + " prints it too", log.contains("Combined: sequence gap (bp)=700 ("));
+            if (mode.equals("-collate")) {
+                for (String f : new String[]{"a.fa", "b.fa", "c.fa"}) {
+                    Files.copy(out.resolve(f + ".msk"), masks.resolve(f + ".msk"));
+                }
+            }
+        }
+    }
+
+    /** Length, repeats in %, STR in % and gaps in bases, from the header of an annotation table. */
+    private static double[] coverage(Path gff) throws Exception {
+        double[] v = new double[4];
+        for (String l : Files.readAllLines(gff, UTF_8)) {
+            int i = l.startsWith("#Sequence length") ? 0 : l.startsWith("#Sequence coverage") ? 1
+                    : l.startsWith("#Short tandem") ? 2 : l.startsWith("#Sequence gap") ? 3 : -1;
+            if (i >= 0) {
+                v[i] = Double.parseDouble(l.replaceAll(".*=", "").replaceAll("[ %].*", "").replace(',', '.'));
+            }
+        }
+        return v;
+    }
+
     // ── -amask: the same rules and reports as the default masker ────────────
 
     private static void pairwise(Path tmp) throws Exception {
@@ -443,6 +1044,9 @@ final class CliTest {
             runMain(out.resolve("g.fa.msk").toString(), "-readmask", measure, "-out=" + again);
             TestRunner.ok("-readmask reproduces the table of the run " + measure,
                     rows.equals(rowsOf(again.resolve("g.fa.msk_1.gff"))));
+            TestRunner.eq("-readmask gives the percentages of the run " + measure,
+                    java.util.Arrays.toString(coverage(out.resolve("g.fa_1.gff"))),
+                    java.util.Arrays.toString(coverage(again.resolve("g.fa.msk_1.gff"))));
         }
 
         // Regression: the length was not found in the table, so every block was drawn at x = 0

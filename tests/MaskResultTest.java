@@ -26,7 +26,7 @@ final class MaskResultTest {
         MaskResult m1 = new MaskResult();
         int[] b1 = m1.ReadMask("AAAAccccGG", 0, 1, noSsr(10));
         TestRunner.eq("single run: [start, length]", new int[]{4, 4}, b1);
-        TestRunner.eq("repeatslen counts lowercase", 4, m1.getRepeatsLen());
+        TestRunner.eq("repeat length of a single run", 4, m1.getRepeatsLen());
 
         // ── run reaching the end of the sequence (the tail path) ──
         MaskResult m2 = new MaskResult();
@@ -64,6 +64,27 @@ final class MaskResultTest {
         int[] b8 = m8.ReadMask("AAAAccccGG", 0, 1, ssr);
         TestRunner.ok("STR position does not open a run at that base",
                 b8.length == 0 || b8[0] != 4);
+        TestRunner.eq("STR positions are not in the repeat length", 3, m8.getRepeatsLen());
+
+        // ── the repeat length is that of the blocks ──
+        MaskResult m9 = new MaskResult();
+        int[] b9 = m9.ReadMask("AAccAAAAccccAccccA", 1, 4, noSsr(18));
+        TestRunner.eq("a short run is dropped, near ones are merged", new int[]{8, 9}, b9);
+        TestRunner.eq("the repeat length is that of the blocks", 9, m9.getRepeatsLen());
+
+        // ── the unmasked stretches: joined over at most gap bases, N is a gap ──
+        TestRunner.eq("stretches 3 bases apart are joined at gap=3", new int[]{0, 11},
+                new MaskResult().ReadUpperMask("AAAAcccAAAA", 3, 1));
+        TestRunner.eq("but not at gap=2", new int[]{0, 4, 7, 4},
+                new MaskResult().ReadUpperMask("AAAAcccAAAA", 2, 1));
+        TestRunner.eq("adjacent masked bases separate at gap=0", new int[]{0, 2, 3, 2},
+                new MaskResult().ReadUpperMask("AAcAA", 0, 1));
+        TestRunner.eq("N divides like masked bases, and none is left at the ends", new int[]{2, 3, 9, 3},
+                new MaskResult().ReadUpperMask("NNACGNNNNACGNN", 3, 1));
+        TestRunner.eq("a few N inside a stretch stay in it", new int[]{2, 8},
+                new MaskResult().ReadUpperMask("NNACGNNACGNN", 3, 1));
+        TestRunner.eq("a sequence of N has no unique stretch", new int[]{},
+                new MaskResult().ReadUpperMask("NNNNNNNN", 3, 1));
 
         // ── regression: 'Z' and 'z' must count as letters ──
         zBoundaryRegression();

@@ -151,6 +151,7 @@ public final class TestRunner {
         System.out.println();
 
         guard("Dna", DnaTest::run);
+        guard("InputFile", InputFileTest::run);
         guard("FastaReader", FastaReaderTest::run);
         guard("SeqStore", SeqStoreTest::run);
         guard("LongIntHashMap", LongIntHashMapTest::run);
@@ -166,6 +167,11 @@ public final class TestRunner {
         guard("PangenomeAnalysis", PangenomeAnalysisTest::run);
         guard("PngWriter", PngWriterTest::run);
         guard("FamilyAligner", FamilyAlignerTest::run);
+        guard("TandemUnit", TandemUnitTest::run);
+        guard("FamilyTable", FamilyTableTest::run);
+        guard("BrowserTracks", BrowserTracksTest::run);
+        guard("RepeatDivergence", RepeatDivergenceTest::run);
+        guard("FamilySearch", FamilySearchTest::run);
         guard("CLI", CliTest::run);
 
         long ms = (System.nanoTime() - t0) / 1_000_000;

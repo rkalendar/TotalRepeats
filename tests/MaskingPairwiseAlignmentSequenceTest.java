@@ -107,6 +107,17 @@ final class MaskingPairwiseAlignmentSequenceTest {
         TestRunner.eq("no block crosses from one sequence into the next", new long[]{201, 100, 301, 100},
                 new MaskingPairwiseAlignmentSequence().maskCombined(halves,
                         new int[][]{NO_STR, NO_STR}, K, MIN, GAP));
+        // With groups only copies of two groups count: own stands twice in the first, other in both, twice twice in the second.
+        String own = dna(rnd, 100), other = dna(rnd, 100), twice = dna(rnd, 100);
+        String[] genomes = {"g" + own + "t" + dna(rnd, 98) + "a" + own + "c" + dna(rnd, 99), dna(rnd, 199) + "a" + other + "c" + dna(rnd, 100),
+            dna(rnd, 99) + "t" + Dna.ComplementDNA(other) + "g" + dna(rnd, 98) + "a" + twice + "c" + dna(rnd, 98) + "g" + twice + "t"};
+        int[][] no = {{}, {}, {}};
+        TestRunner.eq("without groups every copy is a repeat", new long[]{1, 100, 201, 100, 601, 100, 902, 100, 1102, 100, 1302, 100},
+                new MaskingPairwiseAlignmentSequence().maskCombined(genomes, no, K, MIN, 2 * K));
+        TestRunner.eq("with groups only what two of them have", new long[]{601, 100, 902, 100},
+                new MaskingPairwiseAlignmentSequence(new int[]{0, 0, 1}).maskCombined(genomes, no, K, MIN, 2 * K));
+        TestRunner.eq("one group has nothing in common with another", new long[0],
+                new MaskingPairwiseAlignmentSequence(new int[]{0, 0, 0}).maskCombined(genomes, no, K, MIN, 2 * K));
         TestRunner.ok("the size limit of one comparison", MaskingPairwiseAlignmentSequence.fits(2_000_000_000L, 5)
                 && !MaskingPairwiseAlignmentSequence.fits(2_147_483_600L, 60));
     }
