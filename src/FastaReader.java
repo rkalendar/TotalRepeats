@@ -192,6 +192,7 @@ public final class FastaReader {
 
         String line;
         String currentName = null;
+        final char[] kept = new char[1 << 13];   // residues of a line, not yet appended
         StringBuilder currentSeq = new StringBuilder(1 << 20); // ~1 MB initial capacity
 
         while ((line = br.readLine()) != null) {
@@ -211,16 +212,23 @@ public final class FastaReader {
                 continue;
             }
 
+            int n = 0;
             for (int i = 0, len = line.length(); i < len; i++) {
                 char ch = line.charAt(i);
                 if (ch < 128 && NUCLEOTIDE_TABLE[ch] != 0) {
-                    currentSeq.append(normalize ? (char) NUCLEOTIDE_TABLE[ch] : ch);
-                    residueCount++;
+                    if (n == kept.length) {      // a sequence may be one long line
+                        currentSeq.append(kept);
+                        residueCount += n;
+                        n = 0;
+                    }
+                    kept[n++] = normalize ? (char) NUCLEOTIDE_TABLE[ch] : ch;
                 }
                 if (currentName == null && Character.isLetter(ch)) {
                     plainLetters++;
                 }
             }
+            currentSeq.append(kept, 0, n);
+            residueCount += n;
         }
 
         // Flush the last sequence

@@ -1,3 +1,4 @@
+import java.io.BufferedOutputStream;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -117,7 +118,7 @@ final class MaskWriter {
 
         System.out.println("Saving masked file: " + maskedfile);
         Path out = Path.of(maskedfile);
-        try (OutputStream os = Files.newOutputStream(out)) {
+        try (OutputStream os = new BufferedOutputStream(Files.newOutputStream(out), 1 << 16)) {   // a line is 71 bytes
             os.write(('>' + sname[n] + " TotalRepeats mask\n").getBytes(StandardCharsets.US_ASCII));
             final int width = 70;
             int i = x1;

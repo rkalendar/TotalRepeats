@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.function.Supplier;
 
 public final class TotalRepeatsSearching {
 
@@ -82,11 +83,16 @@ public final class TotalRepeatsSearching {
 
     /** Mask by pairwise extension of shared k-mers ({@code -amask}) instead of k-mer coverage. */
     public void SetPairwiseMask(boolean i) {
-        PairwiseMask = i;
+        SetMasker(i ? MaskingPairwiseAlignmentSequence::new : MaskingSequence::new);
+    }
+
+    /** The source of maskers, one for each masking; the tests pass their own. */
+    void SetMasker(Supplier<RepeatMasker> s) {
+        maskers = s;
     }
 
     private RepeatMasker newMasker() {
-        return PairwiseMask ? new MaskingPairwiseAlignmentSequence() : new MaskingSequence();
+        return maskers.get();
     }
 
     /** Which measure clusters the blocks: SequencesClustering.MODE_PROFILE / MODE_CONTAIN. */
@@ -218,11 +224,13 @@ public final class TotalRepeatsSearching {
         double[] ssrStat = new double[nseq];
         double[] gapLenStat = new double[nseq];
         double[] gapPctStat = new double[nseq];
+        long[] maskTime = new long[nseq];      // nanoseconds, STR search and masking
 
         String[] seqs = seq;     // keep the individual sequences for the per-file reports
 
         long sz = 0;
         for (int i = 0; i < nseq; i++) {
+            long seqStart = System.nanoTime();   // this sequence's own masking clock
             repeatslen = 0;
             gapslen = 0;
             int l = seq[i].length();   // a single chromosome always fits in an int
@@ -236,7 +244,6 @@ public final class TotalRepeatsSearching {
             m1.FindAllSSRs(source == CombineSource.MASKS ? seq[i].toLowerCase() : seq[i],
                     telomers, SSRdetection);
             int[] ssr = m1.IntBlocks();
-            long seqStart = System.nanoTime();   // this sequence's own masking clock
             int[] copy = Arrays.copyOf(ssr, ssr.length);   // LOCAL blocks for this file's .msk
 
             // Append this sequence's STR blocks to the combined run in GLOBAL long
@@ -264,7 +271,8 @@ public final class TotalRepeatsSearching {
             System.out.println("Sequence coverage by repeats=" + String.format("%.2f", repeatslen) + "%");
             System.out.println("Short tandem repeat (STR) sequence coverage=" + String.format("%.2f", ssrglobal) + "%");
             System.out.println("Sequence gap (bp)=" + (int) gapslen + " (" + String.format("%.4f", gaps) + "%)");
-            maskduration = (System.nanoTime() - seqStart) / 1000000000;
+            maskTime[i] = System.nanoTime() - seqStart;
+            maskduration = maskTime[i] / 1_000_000_000;
             System.out.println("Masking time taken: " + maskduration + " seconds\n");
 
             // remember this sequence's own statistics for the individual report
@@ -307,6 +315,8 @@ public final class TotalRepeatsSearching {
         ClusteringMaskingCombined(store, u2, fst, bbL);
 
         if (bbL != null) {
+            maskduration = Arrays.stream(maskTime).sum() / 1_000_000_000;   // of all files together
+
             // Combined report + picture use long coordinates and read the sequence
             // through the SeqStore (so SeqShow works across the whole concatenation).
             SavingGFFLong(ReportFilePath, l, seqslen, bbL, store);
@@ -339,6 +349,7 @@ public final class TotalRepeatsSearching {
                 ssrglobal = ssrStat[i];
                 gapslen = gapLenStat[i];
                 gaps = gapPctStat[i];
+                maskduration = maskTime[i] / 1_000_000_000;
 
                 filePath = filesPath[i];
                 SavingGFF(filesPath[i], i, li, new int[0]);
@@ -525,6 +536,8 @@ public final class TotalRepeatsSearching {
 
         // ── combined header ──
         printCombinedHeader(repBpAll, ssrBpAll, gapBpAll, sz);
+        maskduration = (System.nanoTime() - startTime) / 1_000_000_000;   // of all files together
+        System.out.println("Masking time taken: " + maskduration + " seconds\n");
 
         // ── 3) per-file .msk from sliced LOCAL blocks ──
         long start = 0;
@@ -543,8 +556,6 @@ public final class TotalRepeatsSearching {
                         sliceBlocksLocalLong(ssr2, start, seqslen[i]));
                 start = seqslen[i];
             }
-            maskduration = (System.nanoTime() - startTime) / 1_000_000_000;
-            System.out.println("\nMasking time taken: " + maskduration + " seconds\n");
             return;
         }
 
@@ -1021,7 +1032,7 @@ public final class TotalRepeatsSearching {
     private boolean SeqShow;
     private boolean SSRdetection = true;
     private boolean MaskOnly;
-    private boolean PairwiseMask = false;
+    private Supplier<RepeatMasker> maskers = MaskingSequence::new;
     private int msaCopies = -1;         // -msa: copies aligned per family; -1 = off, 0 = all
     private int clusterMode = SequencesClustering.MODE_PROFILE;   // the default; see SequencesClustering
     private String filePath;

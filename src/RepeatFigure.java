@@ -427,6 +427,9 @@ final class RepeatFigure {
 
     // ── PNG ─────────────────────────────────────────────────────────────────
 
+    /** The rows of the figure: short tandem repeats, and all blocks together above them. */
+    private static final Color STR_COLOR = new Color(0, 102, 0), OVERVIEW_COLOR = new Color(102, 51, 0);
+
     private void SaveImage(String pngfile, int k, int n, int l, int b, int z, int width, int height, float dotSize, int[] seqslen) throws IOException {
         final int DPI = 1200;
         final double inchToMeter = 0.0254;
@@ -465,7 +468,7 @@ final class RepeatFigure {
             }
 
             drawClusters(g2d, b, z, nucleotidesPerPixel, top, bottom);
-        });
+        }, Color.WHITE, Color.BLACK, STR_COLOR, Color.BLUE, Color.RED, OVERVIEW_COLOR);
     }
 
     private void drawLinesAndLabels(Graphics2D g2d, int k, int l, int width, int[] seqslen) {
@@ -514,9 +517,6 @@ final class RepeatFigure {
      * order of drawing stays that of the whole figure, so overlaps come out the same.
      */
     private void drawClusters(Graphics2D g2d, int b, int z, double w1, int top, int bottom) {
-        // Color DarkRed = new Color(153, 0, 0); //https://teaching.csse.uwa.edu.au/units/CITS1001/colorinfo.html
-        Color DarkGreen = new Color(0, 102, 0);
-        Color Brown = new Color(102, 51, 0);
         g2d.setFont(new Font("Monospaced", Font.PLAIN, 13));
         for (int i = 0; i < b; i++) {
             int[] z7 = bb.get(i);
@@ -525,7 +525,7 @@ final class RepeatFigure {
             for (int j = 0; reaches(60, top, bottom) && j < z7.length - 1; j += 2) {
                 int x1 = 50 + (int) (z7[j] * w1);
                 int x2 = (z7[j + 1] > 0) ? 50 + (int) ((z7[j] + z7[j + 1]) * w1) : 50 + (int) ((z7[j] - z7[j + 1]) * w1);
-                g2d.setColor(Brown);
+                g2d.setColor(OVERVIEW_COLOR);
                 g2d.drawLine(x1, 60, x2, 60); // draw dark gray line (x1, y, x2, y)
             }
 
@@ -539,7 +539,7 @@ final class RepeatFigure {
                 int x2 = 50;
                 if (z7[j + 1] > 0) {
                     x2 = x2 + (int) ((z7[j] + z7[j + 1]) * w1);
-                    g2d.setColor(i == 0 ? DarkGreen : Color.BLUE);
+                    g2d.setColor(i == 0 ? STR_COLOR : Color.BLUE);
                 } else {
                     x2 = x2 + (int) ((z7[j] - z7[j + 1]) * w1);
                     g2d.setColor(Color.RED);
