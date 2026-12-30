@@ -230,7 +230,10 @@ final class FamilySearchTest {
 
         FamilySearch named = new FamilySearch(store, 80, false);
         List<long[]> same = named.extend(rows, elements, new int[]{0, 0, 0, 0, 5});
-        TestRunner.eq("a name that is known stays", new int[]{0, 0, 0, 0, 5, 2, 6}, named.names());
+        TestRunner.eq("the element like the consensus replaces a known name", new int[]{0, 0, 0, 0, 4, 2, 6}, named.names());
+        FamilySearch kept = new FamilySearch(store, 80, false);
+        kept.extend(rows, new byte[][]{elements[1]}, new int[]{0, 0, 0, 0, 5});
+        TestRunner.eq("a known name stays if no element is like the consensus", 5, kept.names()[4]);
         TestRunner.eq("the same on one thread", Arrays.deepToString(found.toArray()), Arrays.deepToString(same.toArray()));
 
         FamilySearch alone = new FamilySearch(store, 80, true);

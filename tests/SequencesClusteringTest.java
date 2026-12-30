@@ -20,6 +20,8 @@ final class SequencesClusteringTest {
         manyBlocks(rnd);
         divergedCopies(rnd);
         defaultMeasure(rnd);
+        again();
+        votes();
         familyRows();
     }
 
@@ -292,6 +294,128 @@ final class SequencesClusteringTest {
                 SequencesClustering.containmentIndexLimit = before;
             }
         }
+    }
+
+    /** After some blocks were cut only a part is clustered again; here that must give the same as all of them anew. */
+    private static void again() {
+        Random rnd = new Random(41);
+        String u = dna(rnd, 700), v = dna(rnd, 1400), w = dna(rnd, 900), x = dna(rnd, 800);
+        List<String> blocks = new ArrayList<>(List.of(
+                v + dna(rnd, 700),                               // takes the next one, which has all of v too
+                v + u, w + x));                                  // these two are cut
+        for (int i = 0; i < 5; i++) {
+            String copy = mutate(rnd, u.substring(0, 600 - 10 * i), 3);          // a family that the piece u takes over
+            blocks.add(i % 2 == 0 ? Dna.ComplementDNA(copy) : copy);
+            blocks.add(mutate(rnd, w.substring(20 * i), 3));                     // their seed is cut
+            blocks.add(i < 3 ? mutate(rnd, x.substring(20 * i), 3) : Dna.ComplementDNA(mutate(rnd, x, 3)));
+            blocks.add(dna(rnd, 500 + i));                                       // alone
+        }
+        String y = dna(rnd, 1000);                                               // a family that stays as it is
+        for (int i = 0; i < 6; i++) {
+            blocks.add(i % 3 == 1 ? Dna.ComplementDNA(y.substring(30 * i)) : mutate(rnd, y.substring(30 * i), 3));
+        }
+        StringBuilder sb = new StringBuilder();
+        List<Long> before = new ArrayList<>(), after = new ArrayList<>();
+        for (int i = 0; i < blocks.size(); i++) {
+            sb.append(dna(rnd, 100));
+            long at = sb.length(), length = blocks.get(i).length(), cut = (i == 1) ? v.length() : (i == 2) ? w.length() : length;
+            before.addAll(List.of(at, length));
+            after.addAll(List.of(at, cut));
+            if (cut < length) {
+                after.addAll(List.of(at + cut, length - cut));
+            }
+            sb.append(blocks.get(i));
+        }
+        SeqStore store = new SeqStore(new String[]{sb.toString()});
+        String[] lib = {dna(rnd, 900), y, u};
+        long[] old = before.stream().mapToLong(Long::longValue).toArray(), now = after.stream().mapToLong(Long::longValue).toArray();
+        long limit = SequencesClustering.containmentIndexLimit;
+        for (int way = 0; way < 3; way++) {
+            String how = new String[]{"", " (one thread)", " (pairwise)"}[way];
+            int mode = (way == 2) ? SequencesClustering.MODE_CONTAIN : SequencesClustering.MODE_PROFILE;
+            SequencesClustering.containmentIndexLimit = (way == 2) ? -1 : limit;
+            try {
+                SequencesClustering first = new SequencesClustering(store, lib, old.clone(), way != 1, mode);
+                SequencesClustering part = first.again(now);
+                SequencesClustering all = new SequencesClustering(store, lib, now.clone(), way != 1, mode);
+                TestRunner.eq("four families before the cuts, five after" + how, "4 5", (first.getClusterCount() - 3) + " " + (all.getClusterCount() - 3));
+                TestRunner.eq("the blocks in the same order" + how, Arrays.deepToString(all.getSequenceOffsets()), Arrays.deepToString(part.getSequenceOffsets()));
+                TestRunner.eq("the same families and strands" + how, all.getClusterIds(), part.getClusterIds());
+                TestRunner.eq("the same number of families" + how, all.getClusterCount(), part.getClusterCount());
+                TestRunner.eq("the same names" + how, all.getReferenceIds(), part.getReferenceIds());
+                TestRunner.eq("nothing cut, nothing changed" + how, all.getClusterIds(), part.again(now).getClusterIds());
+            } finally {
+                SequencesClustering.containmentIndexLimit = limit;
+            }
+        }
+        SequencesClustering.containmentIndexLimit = -1;
+        try {
+            SequencesClustering part = new SequencesClustering(store, lib, old.clone(), true, SequencesClustering.MODE_PROFILE).again(now);
+            TestRunner.eq("by composition: every block once", now.length / 2, part.getClusterIds().length);
+            TestRunner.eq("by composition: a name for every family", part.getClusterCount(), part.getReferenceIds().length);
+        } finally {
+            SequencesClustering.containmentIndexLimit = limit;
+        }
+    }
+
+    /** The name of the family that these blocks make up, as the number of the library entry; -1 if they are not one family. */
+    private static String name(Random rnd, String[] lib, List<String> blocks) {
+        StringBuilder sb = new StringBuilder();
+        long[] offsets = new long[2 * blocks.size()];
+        for (int i = 0; i < blocks.size(); i++) {
+            sb.append(dna(rnd, 100));
+            offsets[2 * i] = sb.length();
+            offsets[2 * i + 1] = blocks.get(i).length();
+            sb.append(blocks.get(i));
+        }
+        SeqStore store = new SeqStore(new String[]{sb.toString()});
+        StringBuilder names = new StringBuilder();
+        for (SequencesClustering c : new SequencesClustering[]{contain(store, lib, offsets, KmerIndex.MAX_WORDS), contain(store, lib, offsets, -1)}) {
+            boolean one = c.getClusterCount() == 4 && Arrays.stream(c.getClusterIds()).allMatch(id -> Math.abs(id) == 3);
+            names.append(one ? c.getReferenceIds()[3] : -1).append(' ');
+        }
+        return names.toString().trim();
+    }
+
+    /** A family is named by its members, not by the longest one that is like some library entry. */
+    private static void votes() {
+        Random rnd = new Random(59);
+        String a = dna(rnd, 900), b = dna(rnd, 700), u = dna(rnd, 1000);
+        List<String> blocks = new ArrayList<>(List.of(a + b));
+        for (int i = 0; i < 5; i++) {
+            blocks.add(mutate(rnd, b.substring(10 * i), 3));
+        }
+        TestRunner.eq("most of the family outvote its longest block", "2 2", name(rnd, new String[]{a, b}, blocks));
+        TestRunner.eq("the longest block alone, if the others are like nothing", "1 1", name(rnd, new String[]{a, dna(rnd, 700)}, blocks));
+
+        blocks = new ArrayList<>(List.of(dna(rnd, 1100) + b));
+        for (int i = 0; i < 3; i++) {
+            blocks.add(Dna.ComplementDNA(mutate(rnd, b.substring(10 * i), 3)));
+        }
+        TestRunner.eq("members of the other strand vote too", "1 1", name(rnd, new String[]{b}, blocks));
+
+        String stray = u.substring(300, 420);
+        String[] lib = {stray + dna(rnd, 180)};                  // the short member is like it, the others are not
+        for (int n : new int[]{3, 60}) {
+            blocks = new ArrayList<>(List.of(u, stray));
+            for (int i = 1; i < n; i++) {
+                blocks.add(mutate(rnd, u.substring(i), 3));
+            }
+            TestRunner.eq("one short member among " + n, n == 3 ? "1 1" : "0 0", name(rnd, lib, blocks));
+        }
+
+        String unit = dna(rnd, 300);
+        blocks = new ArrayList<>(List.of(unit.repeat(200)));
+        for (int i = 0; i < 3; i++) {
+            blocks.add(mutate(rnd, unit.substring(i), 3));
+        }
+        TestRunner.eq("a long tandem array does not count for more than its unit", "1 1", name(rnd, new String[]{unit}, blocks));
+
+        blocks = new ArrayList<>(List.of(a + b));
+        for (int i = 0; i < 2500; i++) {
+            blocks.add(b.substring(i % 300, i % 300 + 200));
+        }
+        TestRunner.eq("a large family votes by some of its members", "2 2", name(rnd, new String[]{a, b}, blocks));
     }
 
     private static SequencesClustering contain(SeqStore store, String[] lib, long[] offsets, long limit) {
