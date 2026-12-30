@@ -176,7 +176,7 @@ final class FamilyAligner {
     // ── Exact route ─────────────────────────────────────────────────────────────
 
     private Alignment alignExact(byte[] copy, int minScore) {
-        int[] end = scan(copy, copy.length, seed, seed.length, false);
+        int[] end = scan(copy, copy.length, seed, seed.length, false, Integer.MAX_VALUE);
         if (end[0] < minScore) {
             return null;
         }
@@ -185,91 +185,170 @@ final class FamilyAligner {
         // (2 lost per gap base, 2 won per match), so twice the other side is far enough.
         byte[] rc = reversed(copy, (int) Math.max(0, end[1] - 2L * end[2]), end[1]);
         byte[] rs = reversed(seed, (int) Math.max(0, end[2] - 2L * end[1]), end[2]);
-        int[] begin = scan(rc, rc.length, rs, rs.length, true);
+        int[] begin = scan(rc, rc.length, rs, rs.length, true, end[0]);
         int c0 = end[1] - begin[1];
         int s0 = end[2] - begin[2];
         if ((long) (end[1] - c0 + 1) * (end[2] - s0 + 1) > TRACE_CELLS) {
             return null;
         }
         Ops ops = new Ops();
-        trace(copy, c0, end[1], seed, s0, end[2], true, ops);
+        trace(copy, c0, end[1], seed, s0, end[2], true, end[0], ops);
         return new Alignment(s0, c0, ops.toArray(), end[0]);
     }
 
     /**
-     * Score-only Gotoh pass in linear memory. Returns {best score, copy end, seed end},
-     * the ends exclusive. {@code fromOrigin} forces the alignment to begin at (0,0).
+     * Score-only Gotoh pass in linear memory. Returns {best score, copy end, seed end}, the ends
+     * exclusive: of equal cells the one with the shortest copy, then with the shortest seed.
+     * {@code fromOrigin} forces the alignment to begin at (0,0); the search then ends where the
+     * score {@code goal} is reached, which none exceeds.
+     *
+     * <p>The cells are computed by antidiagonals: those of one do not depend on each other, so
+     * the compiler can take several at a time. Every array is indexed by the place in the seed.
      */
-    private static int[] scan(byte[] q, int n, byte[] s, int m, boolean fromOrigin) {
-        int[] h = new int[m + 1];
-        int[] ins = new int[m + 1];
-        Arrays.fill(ins, NEG);
-        if (fromOrigin) {
-            for (int j = 1; j <= m; j++) {
-                h[j] = -GAP_FIRST - (j - 1) * GAP_NEXT;
-            }
+    private static int[] scan(byte[] q, int n, byte[] s, int m, boolean fromOrigin, int goal) {
+        boolean unknown = false;
+        int[] rq = new int[n];             // a bit for each base, the copy backwards
+        for (int i = 0; i < n; i++) {
+            rq[n - 1 - i] = 1 << q[i];
+            unknown |= q[i] > 3;
         }
+        int[] sq = new int[m + 1];
+        for (int j = 1; j <= m; j++) {
+            sq[j] = 1 << s[j - 1];
+            unknown |= s[j - 1] > 3;
+        }
+        int[] h = new int[m + 1];          // this antidiagonal, the last and the one before
+        int[] h1 = new int[m + 1];
+        int[] h2 = new int[m + 1];
+        int[] ins = new int[m + 1];
+        int[] del = new int[m + 1];
+        int[] del1 = new int[m + 1];
+        Arrays.fill(ins, NEG);
+        del[0] = NEG;
+        del1[0] = NEG;
         final int floor = fromOrigin ? NEG : 0;
+        h1[0] = border(1, fromOrigin);
+        h1[1] = border(1, fromOrigin);
         int best = 0;
         int bi = 0;
         int bj = 0;
-        for (int i = 1; i <= n; i++) {
-            byte c = q[i - 1];
-            int diag = h[0];
-            h[0] = fromOrigin ? -GAP_FIRST - (i - 1) * GAP_NEXT : 0;
-            int left = h[0];
-            int del = NEG;
-            for (int j = 1; j <= m; j++) {
-                int up = h[j];
-                int v = Math.max(up - GAP_FIRST, ins[j] - GAP_NEXT);
-                ins[j] = v;
-                del = Math.max(left - GAP_FIRST, del - GAP_NEXT);
-                byte d = s[j - 1];
-                int x = diag + (((c | d) > 3) ? UNKNOWN : (c == d) ? MATCH : MISMATCH);
-                x = Math.max(Math.max(x, floor), Math.max(v, del));
-                h[j] = x;
-                diag = up;
-                left = x;
-                if (x > best) {
-                    best = x;
-                    bi = i;
+        int rows = n;
+        for (int k = 2; k <= rows + m; k++) {
+            int lo = Math.max(1, k - rows);
+            int hi = Math.min(m, k - 1);
+            int top = antidiagonal(h, h1, h2, ins, del, del1, rq, n - k, sq, lo, hi + 1, floor, unknown);
+            if (top >= best && top > 0) {
+                int j = hi;
+                while (h[j] != top) {
+                    j--;
+                }
+                if (top > best || k - j < bi) {
+                    best = top;
+                    bi = k - j;
                     bj = j;
+                    if (best == goal) {
+                        rows = bi - 1;     // only a shorter copy could be better
+                    }
+                }
+            }
+            if (k <= n) {
+                h[0] = border(k, fromOrigin);
+            }
+            if (k <= m) {
+                h[k] = border(k, fromOrigin);
+            }
+            int[] t = h2;
+            h2 = h1;
+            h1 = h;
+            h = t;
+            t = del1;
+            del1 = del;
+            del = t;
+        }
+        return new int[]{best, bi, bj};
+    }
+
+    /** The score of a gap of {@code n} bases before the first pair. */
+    private static int border(int n, boolean fromOrigin) {
+        return fromOrigin ? -GAP_FIRST - (n - 1) * GAP_NEXT : 0;
+    }
+
+    /** The cells lo to end - 1 of one antidiagonal; returns the highest score. In one loop they would not be vectorised. */
+    private static int antidiagonal(int[] h, int[] h1, int[] h2, int[] ins, int[] del, int[] del1,
+            int[] rq, int shift, int[] sq, int lo, int end, int floor, boolean unknown) {
+        for (int j = lo; j < end; j++) {
+            ins[j] = Math.max(h1[j] - GAP_FIRST, ins[j] - GAP_NEXT);
+        }
+        for (int j = lo; j < end; j++) {
+            del[j] = Math.max(h1[j - 1] - GAP_FIRST, del1[j - 1] - GAP_NEXT);
+        }
+        for (int j = lo; j < end; j++) {
+            h[j] = h2[j - 1] + MISMATCH + (-(rq[shift + j] & sq[j]) >> 31 & MATCH - MISMATCH);
+        }
+        if (unknown) {
+            for (int j = lo; j < end; j++) {
+                if ((rq[shift + j] | sq[j]) >= 16) {
+                    h[j] = h2[j - 1] + UNKNOWN;
                 }
             }
         }
-        return new int[]{best, bi, bj};
+        int top = NEG;
+        for (int j = lo; j < end; j++) {
+            int x = Math.max(Math.max(h[j], floor), Math.max(ins[j], del[j]));
+            h[j] = x;
+            top = Math.max(top, x);
+        }
+        return top;
     }
 
     /**
      * Gotoh alignment of q[q0,q1) and s[s0,s1) from its top-left corner, with traceback.
      * {@code global} ends in the opposite corner; otherwise the end is the best-scoring
-     * cell (an extension). Appends the operations and returns {copy, seed} bases used.
+     * cell (an extension). When the {@code score} of a global alignment is known, only the cells are
+     * computed that its path can reach: every gap costs a part of the score that equal bases
+     * would give. Appends the operations and returns {copy, seed} bases used.
      */
-    private static int[] trace(byte[] q, int q0, int q1, byte[] s, int s0, int s1, boolean global, Ops out) {
+    private static int[] trace(byte[] q, int q0, int q1, byte[] s, int s0, int s1, boolean global, int score, Ops out) {
         int n = q1 - q0;
         int m = s1 - s0;
-        int w = m + 1;
+        // n = pairs + insertions and score <= 2 pairs - 2 insertions - 2 deletions bound the insertions
+        int maxIns = (score == NEG) ? n : (int) Math.min(n, (4L * n - 2L * m - score) / 6);
+        int maxDel = (score == NEG) ? m : Math.min(m, maxIns + m - n);
+        boolean band = maxIns + maxDel < m;
+        if (!band) {
+            maxIns = n;
+            maxDel = m;
+        }
+        int w = band ? maxIns + maxDel : m + 1;             // cell (i, j) is at i * w + j + shift
+        int shift = band ? maxIns : 0;
         // bits 0-1: source of H (0 pair, 1 insert, 2 delete); bit 2 / 3: the gap was extended
-        byte[] tb = new byte[(n + 1) * w];
-        int[] h = new int[w];
-        int[] ins = new int[w];
+        byte[] tb = new byte[n * w + shift + m + 1];
+        int[] h = new int[m + 1];
+        int[] ins = new int[m + 1];
         Arrays.fill(ins, NEG);
-        for (int j = 1; j <= m; j++) {
+        Arrays.fill(h, NEG);
+        h[0] = 0;
+        for (int j = 1; j <= maxDel; j++) {
             h[j] = -GAP_FIRST - (j - 1) * GAP_NEXT;
-            tb[j] = (byte) (2 | (j > 1 ? 8 : 0));
+            tb[j + shift] = (byte) (2 | (j > 1 ? 8 : 0));
         }
         int best = 0;
         int bi = 0;
         int bj = 0;
         for (int i = 1; i <= n; i++) {
             byte c = q[q0 + i - 1];
-            int row = i * w;
-            int diag = h[0];
-            h[0] = -GAP_FIRST - (i - 1) * GAP_NEXT;
-            tb[row] = (byte) (1 | (i > 1 ? 4 : 0));
-            int left = h[0];
+            int row = i * w + shift;
+            int first = Math.max(1, i - maxIns);
+            int last = Math.min(m, band ? i + maxDel : m);
+            int diag = h[first - 1];
+            int left = NEG;
+            if (i <= maxIns) {
+                left = -GAP_FIRST - (i - 1) * GAP_NEXT;
+                h[0] = left;
+                tb[row] = (byte) (1 | (i > 1 ? 4 : 0));
+            }
             int del = NEG;
-            for (int j = 1; j <= m; j++) {
+            for (int j = first; j <= last; j++) {
                 int t = 0;
                 int up = h[j];
                 int v = up - GAP_FIRST;
@@ -310,7 +389,7 @@ final class FamilyAligner {
         int from = out.size;
         int state = 0;
         while (i > 0 || j > 0) {
-            int t = tb[i * w + j];
+            int t = tb[i * w + j + shift];
             if (state == 0) {
                 state = t & 3;
                 if (state == 0) {
@@ -348,7 +427,7 @@ final class FamilyAligner {
         int s0 = chain[0][1];
         byte[] rc = reversed(copy, Math.max(0, c0 - END_WINDOW), c0);
         byte[] rs = reversed(seed, Math.max(0, s0 - END_WINDOW), s0);
-        int[] used = trace(rc, 0, rc.length, rs, 0, rs.length, false, ops);
+        int[] used = trace(rc, 0, rc.length, rs, 0, rs.length, false, NEG, ops);
         ops.reverseFrom(0);
         int copyStart = c0 - used[0];
         int seedStart = s0 - used[1];
@@ -356,7 +435,7 @@ final class FamilyAligner {
         int c = c0;
         int s = s0;
         for (int[] a : chain) {
-            trace(copy, c, a[0], seed, s, a[1], true, ops);
+            trace(copy, c, a[0], seed, s, a[1], true, NEG, ops);
             for (int t = 0; t < a[2]; t++) {
                 ops.add(PAIR);
             }
@@ -364,7 +443,7 @@ final class FamilyAligner {
             s = a[1] + a[2];
         }
         trace(copy, c, Math.min(copy.length, c + END_WINDOW),
-                seed, s, Math.min(seed.length, s + END_WINDOW), false, ops);
+                seed, s, Math.min(seed.length, s + END_WINDOW), false, NEG, ops);
 
         byte[] o = ops.toArray();
         return new Alignment(seedStart, copyStart, o, score(copy, copyStart, seed, seedStart, o));

@@ -23,9 +23,10 @@ public final class TotalRepeatsSearching {
         nseq = seq.length;
     }
 
+    /** The library; a tab in a name, as in those of Repbase, would shift the columns of the tables. */
     public void SetRefSequences(String[] refseq, String[] refsname) {
         this.refseq = refseq;
-        this.refsname = refsname;
+        this.refsname = Arrays.stream(refsname).map(n -> n.replace('\t', ' ')).toArray(String[]::new);
     }
 
     public void SetReportFile(String a) {
@@ -124,6 +125,11 @@ public final class TotalRepeatsSearching {
     /** Whether the sequence is searched for old copies with the consensuses of the families. */
     public void SetSensitive(boolean i) {
         sensitive = i;
+    }
+
+    /** Whether blocks that hold different elements are cut before the clustering. */
+    public void SetSplitting(boolean i) {
+        splitting = i;
     }
 
     public void SetShowSeq(boolean i) {
@@ -922,27 +928,18 @@ public final class TotalRepeatsSearching {
     // to int for bb (every coordinate here is < 2.1 Gb). For the >2.1 Gb combined
     // case use ClusteringMaskingCombined instead.
     private int ClusteringMasking(String seq, int[] z2, boolean fst) {
-        long[][] d;  // d[j][0] = global start; d[j][1] = length
-        int[] q;     // cluster ID for each block
-        int ncl;
-
         SeqStore store = new SeqStore(new String[]{seq});
         long[] offsets = new long[z2.length];
         for (int t = 0; t < z2.length; t++) {
             offsets[t] = z2[t];
         }
 
-        SequencesClustering sc = new SequencesClustering(store, refseq, offsets, fst, clusterMode);
-        d = sc.getSequenceOffsets();
-        q = sc.getClusterIds();
-        refclust = sc.getReferenceIds(); // ID+1 for each cluster
-        ncl = sc.getClusterCount();
-
-        if (ncl < 1) {
+        long[][] rows = clusters(store, offsets, fst);
+        if (rows == null) {
             return -1;
         }
 
-        for (long[] row : familyRows(d, q, ncl)) {
+        for (long[] row : rows) {
             bb.add(Arrays.stream(row).mapToInt(v -> (int) v).toArray());
         }
 
@@ -958,17 +955,32 @@ public final class TotalRepeatsSearching {
     // bb index aligns with the cluster id and with refclust exactly as before.
     private void ClusteringMaskingCombined(SeqStore store, long[] offsets, boolean fst,
             ArrayList<long[]> bbL) {
-        SequencesClustering sc = new SequencesClustering(store, refseq, offsets, fst, clusterMode);
-        long[][] d = sc.getSequenceOffsets();
-        int[] q = sc.getClusterIds();
+        long[][] rows = clusters(store, offsets, fst);
+        if (rows != null) {
+            bbL.addAll(Arrays.asList(rows));
+        }
+    }
+
+    /** The unclustered blocks and then the families, as {@link #familyRows} gives them; null without any block. */
+    private long[][] clusters(SeqStore store, long[] blocks, boolean fst) {
+        final BlockSplitter splitter = splitting ? new BlockSplitter(store, minlenseq, fst) : null;
+        final long[] pieces = splitting ? splitter.cut(blocks) : blocks;
+        SequencesClustering sc = new SequencesClustering(store, refseq, pieces, fst, clusterMode);
         refclust = sc.getReferenceIds(); // ID+1 for each cluster
         int ncl = sc.getClusterCount();
-
         if (ncl < 1) {
-            return;
+            return null;
         }
-
-        bbL.addAll(Arrays.asList(familyRows(d, q, ncl)));
+        long[][] rows = familyRows(sc.getSequenceOffsets(), sc.getClusterIds(), ncl);
+        if (splitting) {
+            rows = splitter.join(rows);
+            int now = 0;
+            for (long[] z : rows) {
+                now += z.length / 2;
+            }
+            System.out.println("Blocks of different elements split: " + (now - blocks.length / 2) + " more blocks");
+        }
+        return rows;
     }
 
     /**
@@ -1087,13 +1099,19 @@ public final class TotalRepeatsSearching {
         }
     }
 
-    /** The -sensitive step: the clusters with the old copies that their consensuses find. */
+    /** The -sensitive step: the clusters with the old copies that their consensuses and the elements of the library find. */
     private ArrayList<long[]> searchFamilies(SeqStore store, ArrayList<long[]> rows, boolean fst) {
         long t0 = System.nanoTime();
-        System.out.println("\nSearching for old copies with the consensuses of the families...");
+        byte[][] library = (refseq == null) ? new byte[0][] : Arrays.stream(refseq).map(FamilyAligner::encode).toArray(byte[][]::new);
+        System.out.println("\nSearching for old copies with the consensuses of the families"
+                + (library.length > 0 ? " and " + library.length + " elements of the library..." : "..."));
         FamilySearch search = new FamilySearch(store, minlenseq, fst);
-        ArrayList<long[]> found = search.extend(rows);
+        ArrayList<long[]> found = search.extend(rows, library, refclust);
         foundBp = search.addedBp();
+        if (library.length > 0) {
+            refclust = search.names();
+            System.out.println("Families found only with the library: " + (found.size() - Math.max(2, rows.size())));
+        }
         System.out.println("Added to the repeats: " + foundBp + " bp; blocks: " + (search.addedBlocks() < 0 ? "" : "+") + search.addedBlocks());
         System.out.println("Search time taken: " + (System.nanoTime() - t0) / 1_000_000_000 + " seconds");
         return found;
@@ -1220,6 +1238,7 @@ public final class TotalRepeatsSearching {
     private boolean pairwise;           // -amask
     private boolean between;            // -homology=between
     private boolean sensitive;          // -sensitive
+    private boolean splitting;          // -split
     private long foundBp;               // bases that step added
     private boolean writeGff3;          // -gff3
     private boolean writeBed;           // -bed
