@@ -1,4 +1,4 @@
-TotalRepeats 4.9.0
+TotalRepeats 4.10.0
 Self-calibrated, alignment-free discovery and pangenome comparison of repeat families.
 An integrated genome-wide platform for rapid de novo identification, classification,
 annotation, comparative (pangenome) analysis and visualization of repetitive elements.
@@ -48,7 +48,10 @@ COMMON OPTIONS                                            default
   -msa, -msa=N   align each family to its seed, write aligned   off
                  FASTA and consensus (500 / N longest copies, 0 = all)
   -sensitive     after clustering, find old copies with the family       off
-                 consensuses and add them to the mask and all reports
+                 consensuses and the elements of -lib, and add them to
+                 the mask and all reports
+  -split         cut blocks that hold different elements side by      off
+                 side, so that each comes into its own family
   -landscape     divergence of the copies of each family (their age):    off
                  tables and a figure (-landscape=N copies, 0 = all)
   -gff3, -bed    also write the repeat blocks for genome browsers       off
