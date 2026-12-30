@@ -96,7 +96,7 @@ In addition, the `-homology` mode inverts the search to report **unique (single-
 | 🔎 **Unique sequence** | `-homology` masks all homologous sequence within and between genomes and keeps what is single-copy; `-extunique` extracts those regions |
 | 📊 **Vector and raster visualization** | PNG and SVG repeat landscapes, annotated maps, and comparative views, with adjustable dimensions (`image=`, `imgx=`) |
 | ⚡ **Deterministic multithreading** | Clustering and annotation run on all cores by default (`-normal` forces one thread) and give **identical, reproducible** output on every run, whatever the thread count |
-| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (969 checks) needs only a JDK |
+| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (1041 checks) needs only a JDK |
 | 🏷️ **Provenance** | The release identifier is printed by `-version`, at the start of every run and in the header of every annotation table |
 
 ---
@@ -210,7 +210,7 @@ The script compiles `src/` together with `tests/` and runs `TestRunner`, which p
 each check and exits non-zero if any fails, so it can gate a build or a CI job:
 
 ```
-PASSED  969 checks in 21 s
+PASSED  1041 checks in 21 s
 ```
 
 | Suite | Checks | Covers |
@@ -228,7 +228,7 @@ PASSED  969 checks in 21 s
 | `MaskingPairwiseAlignmentSequenceTest` | 22 | the `-amask` masker: exact block ends, inverted and diverged copies in full, extension to both sides, `gap=`, STR exclusion, gap counts, comparison between sequences |
 | `KmerIndexTest` | 27 | the k-mer index of `-contain` against plain set intersections, in both orientations, also with unevenly spread k-mers; distinct k-mers without sorting; blocks that leave the index, the parts of a block, counts above 16 bits, counting in stretches |
 | `SharedRunsTest` | 22 | the part of a copy that `-contain` finds in the order of the seed: exact, diverged, with insertions and deletions, partial, unrelated; agreement with the plain definition, also when the search stops early, on both strands of a part of a text; the parts of a block exclude nothing that is covered; speed on tandem arrays and with a long seed |
-| `SequencesClusteringTest` | 26 | the shared-k-mer screen of the chance floor, the candidate scan with early rejection and `-contain` through its index, each against its plain definition; `-contain` and the default on diverged copies in both orientations, on all threads and on one; more blocks than are counted at a time; the table of the families |
+| `SequencesClusteringTest` | 53 | the shared-k-mer screen of the chance floor, the candidate scan with early rejection and `-contain` through its index, each against its plain definition; `-contain` and the default on diverged copies in both orientations, on all threads and on one; more blocks than are counted at a time; the table of the families; clustering a part again after blocks were cut, against all of them anew; the vote on the names of the families |
 | `PangenomeAnalysisTest` | 111 | core / accessory / unique and tier classification, exact rarefaction checked against brute-force enumeration of genome subsets, Heaps' law on open and closed pangenomes, Jaccard / Bray–Curtis, UPGMA on a hand-solved matrix, presence patterns, copy-number statistics, record-to-file grouping, genomic fluidity and Chao2, bootstrap support against an exact probability and on tied trees, the fast distance, tree and number-formatting code against plain implementations |
 | `PngWriterTest` | 29 | figures read back pixel by pixel at every colour depth, the compressed data and its checksum, colours announced or not, recorded resolution, the first use of a font by several threads |
 | `FamilyAlignerTest` | 24 | optimal scores checked against brute-force Smith–Waterman, the choice among equal alignments, long gaps, the anchored route, rejection of unrelated sequence, stacking, consensus, coordinates on both strands |
@@ -236,8 +236,9 @@ PASSED  969 checks in 21 s
 | `FamilyTableTest` | 9 | the family table against sums made by hand, library names, shares without gaps, the decimal point in every locale |
 | `BrowserTracksTest` | 2 | GFF3 and BED lines of known blocks: coordinates, strands, order, names, escapes |
 | `RepeatDivergenceTest` | 33 | divergence of copies: Kimura's formula, families calculated by hand, copies of known age on both strands, samples, the figure |
-| `FamilySearchTest` | 53 | the search of `-sensitive`: old copies on both strands, scores against brute force, no matches by chance, how blocks are added and extended, the elements of a library and the families they make |
-| `BlockSplitterTest` | 26 | the cutting of `-split`: the place of the cut on both strands, in diverged copies and beside runs of N, whole elements left alone, pieces of one family joined again |
+| `FamilySearchTest` | 54 | the search of `-sensitive`: old copies on both strands, scores against brute force, no matches by chance, how blocks are added and extended, the elements of a library and the families they make |
+| `BlockSplitterTest` | 35 | the cutting of `-split`: the place of the cut on both strands, in diverged copies and beside runs of N, whole elements left alone, pieces of one family joined again, as are those of an old copy |
+| `FamilyBordersTest` | 35 | borders that `-split` finds in the members of a family: ends and beginnings at one place, copies that go over it, duplicates, both strands, blocks that end before their element, small families |
 | `CliTest` | 331 | lenient integer parsing, token-based option parsing, `-pangroup=`, the directory output filter, per-record outputs of a multi-FASTA (including too-short and empty records), `-seqshow` sequences, `-extract` file naming, `-msa` outputs, the family table, GFF3 and BED against the annotation table, the `-landscape` tables against the family table, `-sensitive` against the mask and the coverage in every mode, also with a library, the masks and percentages of `-homology` against `-joint`, `-homology=between`, compressed input in every mode, the same files in every system language, file names, masking times and the coverage of all files in combined runs, `-amask`, `-readmask` and `-readgff` against the original run, best library match, exit status |
 
 A second script, `tools/golden-check.sh`, runs every file-writing mode over deterministic generated genomes and reduces the outputs to a checksum list, so that a refactor can be proven to change no output.
@@ -330,7 +331,7 @@ When working with large genomes, allocate additional heap memory using JVM flags
 | `-vector` | The default measure: the k-mers that blocks share and their order. Groups size-disparate homologous blocks (a short element within a longer one), diverged copies and reverse-complement copies. Builds a k-mer index costing ~4 bytes per distinct k-mer per block; above 2.1 billion k-mers the 4-mer composition is compared instead. See [Clustering measures](#clustering-measures) | Default measure |
 | `-contain` | The same measure and the same families, but by k-mers whatever their number, which is slow above 2.1 billion. No effect in `-homology`. See [Clustering measures](#clustering-measures) | Not selected |
 | `-help` | Show the usage guide and exit (aliases: `--help`, `-h`, `-?`, `/?`, `/h`, `/help`, and others — see [Basic Syntax](#basic-syntax)) | — |
-| `-version` | Print the release identifier (e.g. `TotalRepeats 4.10.0`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
+| `-version` | Print the release identifier (e.g. `TotalRepeats 4.11.0`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
 
 `-vector` and `-contain` are mutually exclusive; if both are supplied, `-contain` takes precedence. The leading dash is optional and names are case-insensitive: `-kmer=19`, `kmer=19` and `--KMER=19` are equivalent.
 
@@ -480,12 +481,12 @@ Found by chance is what the same consensuses found, in one pass, in the sequence
 java -jar TotalRepeats.jar genome.fasta -sensitive -lib=/path/to/library.ref
 ```
 
-With `-lib=` the elements of the library are looked for along with the consensuses, by the same rules. An element that covers at least half of the consensus of a family, and is most like that one, adds its copies to it, and names it if it has no name. Any other element makes a family of its own when a copy is found; one copy is enough, so a library of genes also marks and masks genes that are not repeated.
+With `-lib=` the elements of the library are looked for along with the consensuses, by the same rules. An element that covers at least half of the consensus of a family, and is most like that one, adds its copies to it and names it. Any other element makes a family of its own when a copy is found; one copy is enough, so a library of genes also marks and masks genes that are not repeated.
 
 | Sequence | Without options | `-sensitive` | `-sensitive -lib=` | Families found only with the library |
 |---|---:|---:|---:|---:|
 | Human chromosome 22 | 33.22 % | 40.62 % | 46.51 % | 429 |
-| Human chromosome 20, with `-split` | 24.22 % | 32.65 % | 41.40 % | 418 |
+| Human chromosome 20, with `-split` | 24.22 % | 32.63 % | 41.40 % | 420 |
 | *Arabidopsis* chromosome 3 | 12.82 % | 18.25 % | 21.81 % | 106 |
 
 The library is Repbase 20.12 (`humrep.ref`, 1045 entries; `athrep.ref`, 525). The search takes longer: 31 s instead of 25 s on chromosome 22, 20 s instead of 10 s on *Arabidopsis*. In 10 Mb of chromosome 22 read backwards no element of the library was found.
@@ -498,7 +499,7 @@ The share of the annotated bases of mobile elements found on chromosome 22, as i
 
 - Of the added bases, 95 % are repeats for RepeatMasker too on chromosome 22, and 97 % on chromosome 20. RepeatMasker also works with a library, so this shows that the elements are found, not that the library is complete.
 - LINEs are found to 63 %, LTR elements to 85 %, DNA transposons to 71 %; L2 to 23 % and MIR to 34 %. RepeatMasker remains more complete for the oldest elements.
-- With `-split`, 93–96 % of the bases named after a LINE, SINE, LTR element or DNA transposon on chromosome 20 have the same class in RepeatMasker (89–95 % on chromosome 22).
+- With `-split`, 93–98 % of the bases named after a LINE, SINE, LTR element or DNA transposon on chromosome 20 have the same class in RepeatMasker (94–95 % on chromosome 22).
 - On *Arabidopsis* the library raises the share of the Ensembl mask that is found from 47 to 57 %; 90 % of the added bases lie in it.
 
 ### `-split` — Separating Composite Blocks
@@ -507,23 +508,31 @@ The share of the annotated bases of mobile elements found on chromosome 22, as i
 java -jar TotalRepeats.jar genome.fasta -split
 ```
 
-A family gathers around its longest block. When an Alu and an L1 stand side by side in that block, copies of both come into one family. The option cuts such blocks before the clustering, where one element ends and the other begins, and each piece comes into its own family.
+A family gathers around its longest block. When an Alu and an L1 stand side by side in that block, copies of both come into one family. The option cuts such blocks where one element ends and the other begins, and each piece comes into its own family.
 
-- The border shows in the k-mers: one element has thousands of copies, the other a few. A block is cut where the abundance of the k-mers in the 100 bases to the left and to the right differs at least 16 times. Neighbouring elements with a similar number of copies stay together.
-- Neighbouring pieces of a block that come into the same family are joined again. No piece is shorter than 100 bases or than `-sln`.
+- Most borders show in the k-mers: one element has thousands of copies, the other a few. A block is cut where the abundance of the k-mers in the 100 bases to the left and to the right differs at least 16 times.
+- The exact place comes from other copies of the more abundant element: the cut is made where most of them stop to be like the block.
+- In an old copy the abundance can also change without a border, where mutations lie close together. The other copies go on there, so the pieces are joined again after the clustering, in the larger of their families.
+- Elements with a similar number of copies, such as an L1 and an LTR element, show no such change. They are looked for after the clustering: up to 100 members of each family are laid on its longest block. Where members end or begin and hardly any goes over, the block is cut, and so are the members that go over. Then the pieces and the families whose longest block was cut are clustered again; the other families keep their members. This is done twice.
+- Long, nearly identical copies of a whole place (from 400 bases, about 90 % identity) hold its borders too and are not counted as evidence, but they are cut with it.
+- Neighbouring pieces of a block that come into the same family are joined again. A family that is left with a single block is counted among the unclustered ones (UCRP), unless the library names it. No piece is shorter than 100 bases or than `-sln`.
 - The mask and the coverage stay the same; the blocks and families change in all reports. The option works in all modes that cluster, also with `-sensitive` and `-landscape`.
 - A long duplication with mobile elements in it is divided into parts. When the duplications themselves matter, run without this option.
 
-Compared with the annotation of RepeatMasker; the threshold was chosen on chromosome 22, and chromosome 20 is an independent check:
+Compared with the annotation of RepeatMasker; the settings were chosen on chromosomes 21 and 22, and chromosomes 19 and 20 are an independent check:
 
 | | Chromosome 22 | Chromosome 20 |
 |---|---:|---:|
-| Blocks in families | 27,182 → 31,572 | 37,338 → 41,072 |
-| Families | 1882 → 2542 | 1958 → 2370 |
-| Mobile elements in mixed families, share of the bases | 14.7 → 5.8 % | 29.9 → 4.3 % |
-| Share of the Alu bases in the largest Alu family | 50 → 78 % | 42 → 81 % |
+| Blocks in families | 27,182 → 30,626 | 37,338 → 40,004 |
+| Families | 1882 → 2505 | 1958 → 2299 |
+| Mobile elements in mixed families, share of the bases | 14.7 → 3.6 % | 29.9 → 2.4 % |
+| Share of the Alu bases in the largest Alu family | 50 → 87 % | 42 → 84 % |
+| Borders between two mobile elements that are cut | 82 % | 84 % |
+| Cuts within one copy, share of all cuts | 13 % | 23 % |
 
-A family is mixed when its main element has less than 80 % of its annotated bases. A run on chromosome 22 takes 8 s instead of 7. *Arabidopsis* has few such blocks: 43 cuts on chromosome 3.
+A family is mixed when its main element has less than 80 % of its annotated bases. A run on chromosome 22 takes 13 s instead of 8, and chromosomes 19–22 with `-joint` take 60 s instead of 36. *Arabidopsis* has few such blocks: 142 cuts on chromosome 3.
+
+On chromosomes 19 and 21, 86 and 76 % of the borders are cut, 18 and 15 % of the cuts lie within one copy, and 3.0 and 6.4 % of the bases are in mixed families. The borders of an Alu with another element are cut in 90 % (chromosome 21) to 96 % of the cases. Of the borders between an L1 and an LTR element, 39 % are cut on the four chromosomes together; more than half are still missed.
 
 ### `-landscape` — Age of the Repeats
 
@@ -606,7 +615,7 @@ Up to release 4.5.0 composition did all the work under `-vector`. Containment pu
 
 Blocks are those that are not STRs. "Confirmed" is the share of seed–member pairs, all or a random 300, in which a local alignment covers at least half of the member.
 
-> **Which release was measured.** All figures between here and the Benchmark, and the table above are those of release 4.6.0; later releases give the same families. The times under [Measured runtimes](#measured-runtimes) are those of releases 4.8.1 and 4.8.2; default runs of 4.9.0 and 4.10.0 take as long as one of 4.8.2. The rest of the [Benchmark](#benchmark-sensitivity-and-speed-on-simulated-genomes) was measured with release 4.4.0, except the scores of `-contain`, which are those of release 4.5.0.
+> **Which release was measured.** All figures between here and the Benchmark, and the table above are those of release 4.6.0; later releases give the same families. The times under [Measured runtimes](#measured-runtimes) are those of releases 4.8.1 and 4.8.2; default runs of 4.9.0 to 4.11.0 take as long as one of 4.8.2. The rest of the [Benchmark](#benchmark-sensitivity-and-speed-on-simulated-genomes) was measured with release 4.4.0, except the scores of `-contain`, which are those of release 4.5.0.
 
 **Validation against alignment.** Grouping more blocks is not by itself a measure of quality — a loose threshold inflates it with noise — so the families were checked against evidence independent of both measures. The first is whether a member shares an exact 25-mer with the seed of its family (the probability that a given 25-mer matches at a given position under a uniform base model is 4⁻²⁵). The second is Smith–Waterman local alignment (match +2, mismatch −3, a gap of *n* bases −(5 + 2*n*), both orientations): a pair is confirmed when it scores at least twice as high as the best of five shuffled copies of the seed. Both measures were given the same blocks, those that are not STRs, found with default parameters (`kmer=19`, `sln=80`):
 
@@ -773,7 +782,7 @@ Annotate detected repeat families against a curated database. `-ref=<path>` is a
 java -Xms16g -Xmx32g -jar TotalRepeats.jar genome.fasta -lib=/path/to/library.ref
 ```
 
-A family that matches a library entry is labelled `<n>:<name>` in the `Repeat` column of the annotation table, where *n* is the 1-based position of the entry in the library and *name* its FASTA identifier. When several entries match, the most similar one is used (with `-contain`, the one holding most of the family's k-mers), so the order of the library matters only for ties. Families without a match keep the label `CRP`. A tab in a name, as in the files of Repbase, is written as a space.
+A family that matches a library entry is labelled `<n>:<name>` in the `Repeat` column of the annotation table, where *n* is the 1-based position of the entry in the library and *name* its FASTA identifier. The family votes on its name: each copy votes for the entry it is most similar to, with as many votes as it has bases, and the entry with most votes wins. The order of the library matters only for ties. If less than 2 % of the family is similar to any entry, the few copies that are may be strays; such a family and those without a match keep the label `CRP`. Of a family with more than 1000 copies, 1000 spread over all lengths vote. A tab in a name, as in the files of Repbase, is written as a space.
 
 The library only names the families that were found. To find its elements as well, also those with old or single copies, add [`-sensitive`](#-sensitive-with-a-library). In the figures every family row carries its `ClusterID`.
 
@@ -1222,6 +1231,13 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 ## Release notes
 
+**4.11.0** — `-split` finds more borders and makes fewer false cuts, and the copies of a family vote on its library name. Runs without `-split` and without `-lib=` give the results of 4.10.0.
+
+- *`-split`.* Borders between elements with a similar number of copies are now looked for in the members of the families; of those between an L1 and an LTR element 39 % are cut, more than half are still missed. The exact place of a cut comes from other copies, and pieces of an old copy that was cut in error are joined again. The share of mobile elements in mixed families falls to 3.6 % on human chromosome 22 (5.8 % in 4.10.0) and to 2.4 % on chromosome 20 (4.3 %). Runs with the option take longer: 13 s instead of 8 s without it on chromosome 22 (see [`-split`](#-split--separating-composite-blocks)).
+- *Names of the library.* A family was named after its longest copy that is like any entry, even if all others were like another one. Now each copy votes with its bases, and a family of which less than 2 % is like any entry gets no name. On human chromosome 21, 89 % of the named bases of mobile elements have the family that RepeatMasker gives them, instead of 77 %. Names in tables made with `-lib=` by earlier releases can differ; blocks and masks of default runs stay the same.
+- *`-sensitive` with `-lib=`.* The library element most like the consensus of a family now names it even if it had another name.
+- *Families with a single block.* With `-split`, a family that is left with one block is counted among the unclustered repeats, unless the library names it.
+
 **4.10.0** — Composite families can be separated, a library can be searched for, and the search for old copies is faster. Runs without `-split`, and without `-sensitive` together with `-lib=`, give the results of 4.9.0.
 
 - *`-split`.* A repeat block in which different elements stand side by side is cut where one ends and the other begins, and each piece comes into its own family. On human chromosome 20 the share of mobile elements in mixed families falls from 30 to 4 %; masks and coverage stay the same (see [`-split`](#-split--separating-composite-blocks)).
@@ -1352,13 +1368,13 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 If you use TotalRepeats in your research, please cite the software release you used. The release identifier is printed by `-version` and written into the header of every annotation table, so the version behind any result can always be recovered from the output itself. Machine-readable metadata are in [`CITATION.cff`](CITATION.cff) and [`.zenodo.json`](.zenodo.json).
 
-> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.10.0) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
+> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.11.0) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
 
 ```bibtex
 @software{Kalendar_TotalRepeats_2026,
   author  = {Kalendar, Ruslan},
   title   = {{TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families}},
-  version = {4.10.0},
+  version = {4.11.0},
   year    = {2026},
   url     = {https://github.com/rkalendar/TotalRepeats},
   doi     = {10.5281/zenodo.23729460},
