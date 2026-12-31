@@ -96,7 +96,7 @@ In addition, the `-homology` mode inverts the search to report **unique (single-
 | 🔎 **Unique sequence** | `-homology` masks all homologous sequence within and between genomes and keeps what is single-copy; `-extunique` extracts those regions |
 | 📊 **Vector and raster visualization** | PNG and SVG repeat landscapes, annotated maps, and comparative views, with adjustable dimensions (`image=`, `imgx=`) |
 | ⚡ **Deterministic multithreading** | Clustering and annotation run on all cores by default (`-normal` forces one thread) and give **identical, reproducible** output on every run, whatever the thread count |
-| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (1041 checks) needs only a JDK |
+| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (1079 checks) needs only a JDK |
 | 🏷️ **Provenance** | The release identifier is printed by `-version`, at the start of every run and in the header of every annotation table |
 
 ---
@@ -210,14 +210,14 @@ The script compiles `src/` together with `tests/` and runs `TestRunner`, which p
 each check and exits non-zero if any fails, so it can gate a build or a CI job:
 
 ```
-PASSED  1041 checks in 21 s
+PASSED  1079 checks in 21 s
 ```
 
 | Suite | Checks | Covers |
 |---|---|---|
 | `DnaTest` | 27 | complement / reverse-complement, IUPAC codes, normalisation, shared-table stability |
 | `InputFileTest` | 11 | compressed files: told by their content, one gzip member or many, cut and damaged files |
-| `FastaReaderTest` | 30 | record parsing, IUPAC normalisation, soft-mask-preserving raw mode, text before the first header, header-less sequences (and prose that is not one), long lines, unmodifiable accessors |
+| `FastaReaderTest` | 34 | record parsing, IUPAC normalisation, soft-mask-preserving raw mode, text before the first header, header-less sequences (and prose that is not one), long lines, names in other encodings, unmodifiable accessors |
 | `SeqStoreTest` | 28 | segment boundaries, global-to-local coordinates, substrings spanning segments |
 | `LongIntHashMapTest` | 36 | insertion, tombstones, growth, `retainAtLeast`, `mergeInto` |
 | `LongCountSetTest` | 33 | saturating counts, the bit-49 packing and its k ≤ 21 bound, pruning |
@@ -229,17 +229,18 @@ PASSED  1041 checks in 21 s
 | `KmerIndexTest` | 27 | the k-mer index of `-contain` against plain set intersections, in both orientations, also with unevenly spread k-mers; distinct k-mers without sorting; blocks that leave the index, the parts of a block, counts above 16 bits, counting in stretches |
 | `SharedRunsTest` | 22 | the part of a copy that `-contain` finds in the order of the seed: exact, diverged, with insertions and deletions, partial, unrelated; agreement with the plain definition, also when the search stops early, on both strands of a part of a text; the parts of a block exclude nothing that is covered; speed on tandem arrays and with a long seed |
 | `SequencesClusteringTest` | 53 | the shared-k-mer screen of the chance floor, the candidate scan with early rejection and `-contain` through its index, each against its plain definition; `-contain` and the default on diverged copies in both orientations, on all threads and on one; more blocks than are counted at a time; the table of the families; clustering a part again after blocks were cut, against all of them anew; the vote on the names of the families |
-| `PangenomeAnalysisTest` | 111 | core / accessory / unique and tier classification, exact rarefaction checked against brute-force enumeration of genome subsets, Heaps' law on open and closed pangenomes, Jaccard / Bray–Curtis, UPGMA on a hand-solved matrix, presence patterns, copy-number statistics, record-to-file grouping, genomic fluidity and Chao2, bootstrap support against an exact probability and on tied trees, the fast distance, tree and number-formatting code against plain implementations |
-| `PngWriterTest` | 29 | figures read back pixel by pixel at every colour depth, the compressed data and its checksum, colours announced or not, recorded resolution, the first use of a font by several threads |
-| `FamilyAlignerTest` | 24 | optimal scores checked against brute-force Smith–Waterman, the choice among equal alignments, long gaps, the anchored route, rejection of unrelated sequence, stacking, consensus, coordinates on both strands |
+| `PangenomeAnalysisTest` | 116 | the same report from both ways to compare genomes, trees thousands of levels deep, core / accessory / unique and tier classification, exact rarefaction checked against brute-force enumeration of genome subsets, Heaps' law on open and closed pangenomes, Jaccard / Bray–Curtis, UPGMA on a hand-solved matrix, presence patterns, copy-number statistics, record-to-file grouping, genomic fluidity and Chao2, bootstrap support against an exact probability and on tied trees, the fast distance, tree and number-formatting code against plain implementations |
+| `PngWriterTest` | 31 | figures read back pixel by pixel at every colour depth, the compressed data and its checksum, colours announced or not, recorded resolution, the first use of a font by several threads; blank strips that are not drawn |
+| `FileQueueTest` | 6 | the files of short records written while the run goes on: all of them, a failure reported, the figures complete |
+| `FamilyAlignerTest` | 30 | optimal scores checked against brute-force Smith–Waterman, the choice among equal alignments, long gaps, the anchored route, rejection of unrelated sequence, stacking, consensus, coordinates on both strands; the parts of an anchored alignment calculated in full |
 | `TandemUnitTest` | 44 | the unit of exact and diverged arrays, higher-order repeats, both strands; random sequences, elements with two terminal repeats and dispersed copies are no arrays |
 | `FamilyTableTest` | 9 | the family table against sums made by hand, library names, shares without gaps, the decimal point in every locale |
 | `BrowserTracksTest` | 2 | GFF3 and BED lines of known blocks: coordinates, strands, order, names, escapes |
 | `RepeatDivergenceTest` | 33 | divergence of copies: Kimura's formula, families calculated by hand, copies of known age on both strands, samples, the figure |
-| `FamilySearchTest` | 54 | the search of `-sensitive`: old copies on both strands, scores against brute force, no matches by chance, how blocks are added and extended, the elements of a library and the families they make |
+| `FamilySearchTest` | 60 | the search of `-sensitive`: old copies on both strands, scores against brute force, no matches by chance, how blocks are added and extended, the elements of a library and the families they make; many records searched together |
 | `BlockSplitterTest` | 35 | the cutting of `-split`: the place of the cut on both strands, in diverged copies and beside runs of N, whole elements left alone, pieces of one family joined again, as are those of an old copy |
 | `FamilyBordersTest` | 35 | borders that `-split` finds in the members of a family: ends and beginnings at one place, copies that go over it, duplicates, both strands, blocks that end before their element, small families |
-| `CliTest` | 331 | lenient integer parsing, token-based option parsing, `-pangroup=`, the directory output filter, per-record outputs of a multi-FASTA (including too-short and empty records), `-seqshow` sequences, `-extract` file naming, `-msa` outputs, the family table, GFF3 and BED against the annotation table, the `-landscape` tables against the family table, `-sensitive` against the mask and the coverage in every mode, also with a library, the masks and percentages of `-homology` against `-joint`, `-homology=between`, compressed input in every mode, the same files in every system language, file names, masking times and the coverage of all files in combined runs, `-amask`, `-readmask` and `-readgff` against the original run, best library match, exit status |
+| `CliTest` | 340 | names in other alphabets in every mode, lenient integer parsing, token-based option parsing, `-pangroup=`, the directory output filter, per-record outputs of a multi-FASTA (including too-short and empty records), `-seqshow` sequences, `-extract` file naming, `-msa` outputs, the family table, GFF3 and BED against the annotation table, the `-landscape` tables against the family table, `-sensitive` against the mask and the coverage in every mode, also with a library, the masks and percentages of `-homology` against `-joint`, `-homology=between`, compressed input in every mode, the same files in every system language, file names, masking times and the coverage of all files in combined runs, `-amask`, `-readmask` and `-readgff` against the original run, best library match, exit status |
 
 A second script, `tools/golden-check.sh`, runs every file-writing mode over deterministic generated genomes and reduces the outputs to a checksum list, so that a refactor can be proven to change no output.
 
@@ -331,7 +332,7 @@ When working with large genomes, allocate additional heap memory using JVM flags
 | `-vector` | The default measure: the k-mers that blocks share and their order. Groups size-disparate homologous blocks (a short element within a longer one), diverged copies and reverse-complement copies. Builds a k-mer index costing ~4 bytes per distinct k-mer per block; above 2.1 billion k-mers the 4-mer composition is compared instead. See [Clustering measures](#clustering-measures) | Default measure |
 | `-contain` | The same measure and the same families, but by k-mers whatever their number, which is slow above 2.1 billion. No effect in `-homology`. See [Clustering measures](#clustering-measures) | Not selected |
 | `-help` | Show the usage guide and exit (aliases: `--help`, `-h`, `-?`, `/?`, `/h`, `/help`, and others — see [Basic Syntax](#basic-syntax)) | — |
-| `-version` | Print the release identifier (e.g. `TotalRepeats 4.11.0`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
+| `-version` | Print the release identifier (e.g. `TotalRepeats 4.11.1`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
 
 `-vector` and `-contain` are mutually exclusive; if both are supplied, `-contain` takes precedence. The leading dash is optional and names are case-insensitive: `-kmer=19`, `kmer=19` and `--KMER=19` are equivalent.
 
@@ -615,7 +616,7 @@ Up to release 4.5.0 composition did all the work under `-vector`. Containment pu
 
 Blocks are those that are not STRs. "Confirmed" is the share of seed–member pairs, all or a random 300, in which a local alignment covers at least half of the member.
 
-> **Which release was measured.** All figures between here and the Benchmark, and the table above are those of release 4.6.0; later releases give the same families. The times under [Measured runtimes](#measured-runtimes) are those of releases 4.8.1 and 4.8.2; default runs of 4.9.0 to 4.11.0 take as long as one of 4.8.2. The rest of the [Benchmark](#benchmark-sensitivity-and-speed-on-simulated-genomes) was measured with release 4.4.0, except the scores of `-contain`, which are those of release 4.5.0.
+> **Which release was measured.** All figures between here and the Benchmark, and the table above are those of release 4.6.0; later releases give the same families. The times under [Measured runtimes](#measured-runtimes) are those of releases 4.8.1 and 4.8.2; default runs of 4.9.0 to 4.11.1 take as long as one of 4.8.2. The rest of the [Benchmark](#benchmark-sensitivity-and-speed-on-simulated-genomes) was measured with release 4.4.0, except the scores of `-contain`, which are those of release 4.5.0.
 
 **Validation against alignment.** Grouping more blocks is not by itself a measure of quality — a loose threshold inflates it with noise — so the families were checked against evidence independent of both measures. The first is whether a member shares an exact 25-mer with the seed of its family (the probability that a given 25-mer matches at a given position under a uniform base model is 4⁻²⁵). The second is Smith–Waterman local alignment (match +2, mismatch −3, a gap of *n* bases −(5 + 2*n*), both orientations): a pair is confirmed when it scores at least twice as high as the best of five shuffled copies of the seed. Both measures were given the same blocks, those that are not STRs, found with default parameters (`kmer=19`, `sln=80`):
 
@@ -747,6 +748,15 @@ Release 4.8.2 gains on inputs with hundreds of thousands of repeat blocks: it co
 | Chromosomes 13–22, `-joint` | 798 Mb | 960,000 | 204 → 143 s | 2.6 → 2.6 GB |
 
 The three `-joint` runs also completed with `-Xmx650m`, `-Xmx1150m` and `-Xmx2300m`, the last in 153 s.
+
+Release 4.11.1 gains on assemblies of many contigs. This is the assembly of *Drosophila eugracilis* (NCBI `GCF_018153835.1`, 2158 contigs, 165 Mb), with `-Xmx5g`; all 8641 files are the same with both releases:
+
+| Run | 4.11.0 | 4.11.1 |
+|---|---|---|
+| `-joint` | 131 s | 42 s |
+| `-joint -sensitive` | @OS@ s | @NS@ s |
+
+With `-Xmx1200m` both releases complete `-joint`, with `-Xmx900m` only 4.11.1.
 
 #### Choosing a measure
 
@@ -967,7 +977,7 @@ NC_017850.1.fasta	NC_017850.1.fasta.msk
 
 ### Input: FASTA
 
-TotalRepeats accepts standard FASTA format or plain-text nucleotide sequences. A file with no header line is read as one sequence named after the file, provided at least 90% of its letters are nucleotide codes (so a stray text file in an input folder is not analysed as DNA); text before the first header of a FASTA file is ignored. IUPAC ambiguity codes are accepted, `U` is read as `T` and `I` as `C`. Multi-entry FASTA files are supported: each record is analysed on its own and gets its own outputs, numbered by its position in the file — `<input>_N.gff`, `<input>_N.msk`, `<input>_N.png`, `<input>_N.svg` for record *N* (in the comparative modes, `<file>_N_.gff` and so on). A record not longer than `-sln` is skipped with a message on the console, so its number is absent from the outputs. Each individual sequence (chromosome / record) may be up to 2 GB; in the comparative modes (`-collate`, `-joint`, `-combinemask`) the *pangenome* size across all files is not limited by that cap.
+TotalRepeats accepts standard FASTA format or plain-text nucleotide sequences. A file with no header line is read as one sequence named after the file, provided at least 90% of its letters are nucleotide codes (so a stray text file in an input folder is not analysed as DNA); text before the first header of a FASTA file is ignored. IUPAC ambiguity codes are accepted, `U` is read as `T` and `I` as `C`. The names after `>` may be in any language: UTF-8, or else the encoding of the computer (for instance windows-1251); reports and masks are written in UTF-8. A character that is not a Latin letter inside a sequence is an error that names the line. Multi-entry FASTA files are supported: each record is analysed on its own and gets its own outputs, numbered by its position in the file — `<input>_N.gff`, `<input>_N.msk`, `<input>_N.png`, `<input>_N.svg` for record *N* (in the comparative modes, `<file>_N_.gff` and so on). A record not longer than `-sln` is skipped with a message on the console, so its number is absent from the outputs. Each individual sequence (chromosome / record) may be up to 2 GB; in the comparative modes (`-collate`, `-joint`, `-combinemask`) the *pangenome* size across all files is not limited by that cap.
 
 The files may be compressed (`genome.fasta.gz`, also by `bgzip`): every mode reads them, and so does `-lib=`, with no need to unpack. Compression is told by the content of the file, not by its extension. Outputs carry the full name of the input (`genome.fasta.gz_1.gff`), and the results are those of the unpacked file. Do not keep both copies in an input folder: they would be analysed as two different files.
 
@@ -1231,6 +1241,12 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 ## Release notes
 
+**4.11.1** — Genomes of thousands of contigs are analysed about three times faster, and FASTA files with names in any alphabet are read. All results are those of 4.11.0.
+
+- *Thousands of contigs.* The figures and tables of short records are written on all processor cores while the run goes on, and the pangenome analysis compares only the contigs that have a family in common. `-joint` on the assembly of *Drosophila eugracilis* (2158 contigs, 165 Mb) takes 42 s instead of 131 s and needs less memory (see [Measured runtimes](#measured-runtimes)).
+- *`-sensitive`.* The search for old copies is faster, most of all with many records: @S@.
+- *Names in any alphabet.* A FASTA file whose names are not Latin, in UTF-8 or in the encoding of the system (for instance windows-1251), is read in all modes; reports and masks are written in UTF-8. Such a file used to stop the run.
+
 **4.11.0** — `-split` finds more borders and makes fewer false cuts, and the copies of a family vote on its library name. Runs without `-split` and without `-lib=` give the results of 4.10.0.
 
 - *`-split`.* Borders between elements with a similar number of copies are now looked for in the members of the families; of those between an L1 and an LTR element 39 % are cut, more than half are still missed. The exact place of a cut comes from other copies, and pieces of an old copy that was cut in error are joined again. The share of mobile elements in mixed families falls to 3.6 % on human chromosome 22 (5.8 % in 4.10.0) and to 2.4 % on chromosome 20 (4.3 %). Runs with the option take longer: 13 s instead of 8 s without it on chromosome 22 (see [`-split`](#-split--separating-composite-blocks)).
@@ -1368,13 +1384,13 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 If you use TotalRepeats in your research, please cite the software release you used. The release identifier is printed by `-version` and written into the header of every annotation table, so the version behind any result can always be recovered from the output itself. Machine-readable metadata are in [`CITATION.cff`](CITATION.cff) and [`.zenodo.json`](.zenodo.json).
 
-> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.11.0) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
+> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.11.1) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
 
 ```bibtex
 @software{Kalendar_TotalRepeats_2026,
   author  = {Kalendar, Ruslan},
   title   = {{TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families}},
-  version = {4.11.0},
+  version = {4.11.1},
   year    = {2026},
   url     = {https://github.com/rkalendar/TotalRepeats},
   doi     = {10.5281/zenodo.23729460},
