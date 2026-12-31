@@ -14,7 +14,7 @@ final class PangenomeAnalysisTest {
     private PangenomeAnalysisTest() {
     }
 
-    static void run() {
+    static void run() throws Exception {
         TestRunner.suite("PangenomeAnalysis");
         classification();
         rarefactionExact();
@@ -27,6 +27,8 @@ final class PangenomeAnalysisTest {
         duplicateNames();
         tiers();
         fastAgainstPlain();
+        sparse();
+        deepTree();
         populationEstimates();
         bootstrapSupport();
     }
@@ -202,6 +204,115 @@ final class PangenomeAnalysisTest {
             }
         }
         TestRunner.eq("fixed() writes what String.format does", "", bad.toString());
+    }
+
+    /** Genomes with nothing in common join one by one: a tree as deep as there are genomes. */
+    private static void deepTree() throws Exception {
+        int n = 100_000;
+        PangenomeAnalysis.Node t = new PangenomeAnalysis.Node(0);
+        String[] names = new String[n];
+        names[0] = "0";
+        for (int i = 1; i < n; i++) {
+            names[i] = Integer.toString(i);
+            PangenomeAnalysis.Node leaf = new PangenomeAnalysis.Node(i);
+            t = (i % 2 == 0) ? new PangenomeAnalysis.Node(leaf, t, i) : new PangenomeAnalysis.Node(t, leaf, i);
+        }
+        PangenomeAnalysis.Node[] order = PangenomeAnalysis.postorder(t);
+        int wrong = (order.length == 2 * n - 1 && order[order.length - 1] == t) ? 0 : 1;
+        for (int i = 0; i < order.length; i++) {
+            if (order[i].leaf < 0 && (order[i - 1] != order[i].right || order[i - 2 * order[i].right.size] != order[i].left)) {
+                wrong++;
+            }
+        }
+        TestRunner.eq("a tree 100,000 levels deep: children before their parents", 0, wrong);
+        String text = PangenomeAnalysis.newick(t, names);
+        TestRunner.ok("a tree 100,000 levels deep is written as Newick", text.startsWith("((99998:99998.000000,(")
+                && text.endsWith(":1.000000,99999:99999.000000);") && text.chars().filter(c -> c == ',').count() == n - 1);
+
+        // the complete analysis, with a stack too small for a recursion of this depth
+        int genomes = 1500;
+        long[] ends = new long[genomes];
+        java.util.ArrayList<long[]> bb = new java.util.ArrayList<>();
+        for (int g = 0; g < genomes; g++) {
+            ends[g] = 1000L * (g + 1);
+            bb.add(new long[]{1000L * g + 100, 90, 1000L * g + 500, -120});
+        }
+        java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("totalrepeats-deep");
+        java.io.PrintStream out = System.out;
+        System.setOut(new java.io.PrintStream(java.io.OutputStream.nullOutputStream()));
+        Throwable[] failed = new Throwable[1];
+        String nwk = "";
+        try {
+            Thread small = new Thread(null, () -> {
+                try {
+                    new PangenomeAnalysis(bb, ends, java.util.Arrays.copyOf(names, genomes), null, null, null, null)
+                            .write(dir.resolve("x").toString());
+                } catch (Throwable e) {
+                    failed[0] = e;
+                }
+            }, "small stack", 128 * 1024);
+            small.start();
+            small.join();
+            if (failed[0] == null) {
+                nwk = java.nio.file.Files.readString(dir.resolve("x_pangenome.nwk"));
+            }
+        } finally {
+            System.setOut(out);
+            for (java.io.File f : dir.toFile().listFiles()) {
+                f.delete();
+            }
+            java.nio.file.Files.delete(dir);
+        }
+        int deep = 0, most = 0;
+        for (char c : nwk.toCharArray()) {
+            deep += (c == '(') ? 1 : (c == ')') ? -1 : 0;
+            most = Math.max(most, deep);
+        }
+        TestRunner.eq("1500 genomes with nothing in common are analysed with a small stack", "null", String.valueOf(failed[0]));
+        TestRunner.eq("their tree is as deep as it can be", genomes - 1, most);
+    }
+
+    /** The two ways to compare genomes, from a few that share much to many that share little. */
+    private static void sparse() throws Exception {
+        java.util.Random rnd = new java.util.Random(8);
+        int unlike = 0;
+        java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("totalrepeats-pan");
+        java.io.PrintStream out = System.out;
+        System.setOut(new java.io.PrintStream(java.io.OutputStream.nullOutputStream()));
+        try {
+            int[][] sizes = {{1, 4, 3}, {2, 0, 0}, {3, 30, 4}, {12, 200, 9}, {150, 70, 5}, {260, 12, 3}, {90, 300, 60}};
+            for (int[] size : sizes) {
+                long[] ends = new long[size[0]];
+                String[] names = new String[size[0]];
+                for (int g = 0; g < size[0]; g++) {
+                    ends[g] = 1000L * (g + 1);
+                    names[g] = "c" + g;
+                }
+                java.util.ArrayList<long[]> bb = new java.util.ArrayList<>();
+                for (int f = 0; f < size[1] + 2; f++) {
+                    long[] z = new long[2 * rnd.nextInt(2 * size[2] + 1)];
+                    for (int j = 0; j < z.length; j += 2) {
+                        z[j] = (f % 9 == 8) ? 1000L * (j / 2 % size[0]) : (long) (rnd.nextDouble() * rnd.nextDouble() * 1000 * size[0]);
+                        z[j + 1] = rnd.nextBoolean() ? 90 : -120;
+                    }
+                    bb.add(z);
+                }
+                for (boolean sparse : new boolean[]{true, false}) {
+                    new PangenomeAnalysis(bb, ends, names, null, null, null, null, sparse).write(dir.resolve("x" + sparse).toString());
+                }
+                for (String s : new String[]{".txt", ".tsv", "_bp.tsv", "_distance.tsv", ".nwk", ".svg"}) {
+                    unlike += java.nio.file.Files.readString(dir.resolve("xtrue_pangenome" + s)).replace("xtrue", "xfalse")
+                            .equals(java.nio.file.Files.readString(dir.resolve("xfalse_pangenome" + s))) ? 0 : 1;
+                }
+            }
+        } finally {
+            System.setOut(out);
+            for (java.io.File f : dir.toFile().listFiles()) {
+                f.delete();
+            }
+            java.nio.file.Files.delete(dir);
+        }
+        TestRunner.eq("genomes compared by common families or by bits: the same files", 0, unlike);
     }
 
     private static PangenomeAnalysis.Node slowUpgma(double[][] dist) {

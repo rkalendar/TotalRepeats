@@ -46,6 +46,16 @@ final class FastaReaderTest {
         TestRunner.eq("byte mode normalises", "acgtacgt", norm.getSequences().get(0));
 
         // ── empty / headerless input ──
+        // names in any encoding; elsewhere only ASCII
+        byte[] old = ">chr1 \u00e9\u00f1\nACGT\n>b\nTT\n".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+        FastaReader latin = FastaReader.fromBytes(old);
+        TestRunner.ok("a name that is not UTF-8 is read in another encoding", latin.getSequenceCount() == 2
+                && latin.getNames().get(0).startsWith("chr1 ") && latin.getNames().get(0).length() == 7);
+        TestRunner.ok("a letter of another alphabet in a sequence is an error with its line",
+                failure(">a\nACGT\nAC\u0421GT\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)).contains("line 3 "));
+        TestRunner.ok("so is a file that is no text", failure(new byte[]{(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n', '>', 'a', '\n', 'A'}).contains("line 1 "));
+        TestRunner.ok("a file in UTF-16 is named as such", failure("\ufeff>a\nACGT\n".getBytes(java.nio.charset.StandardCharsets.UTF_16LE)).contains("UTF-16"));
+
         FastaReader empty = FastaReader.fromString("");
         TestRunner.ok("empty input is empty", empty.isEmpty());
         TestRunner.eq("empty input has no records", 0, empty.getSequenceCount());
@@ -93,5 +103,14 @@ final class FastaReaderTest {
         List<String> names = r.getNames();
         TestRunner.throwsEx("getNames() is unmodifiable",
                 UnsupportedOperationException.class, () -> names.add("x"));
+    }
+
+    private static String failure(byte[] file) {
+        try {
+            FastaReader.fromBytes(file);
+            return "none";
+        } catch (java.io.UncheckedIOException e) {
+            return e.getCause().getMessage();
+        }
     }
 }

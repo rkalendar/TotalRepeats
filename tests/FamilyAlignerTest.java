@@ -1,4 +1,5 @@
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 
@@ -17,6 +18,8 @@ final class FamilyAlignerTest {
         optimal();
         firstOfEqual();
         anchored();
+        alone();
+        corners();
         significance();
         stacking();
         coordinates();
@@ -108,6 +111,72 @@ final class FamilyAlignerTest {
         int anch = al2.alignAnchored(q2).score();
         TestRunner.ok("anchored score within 1 % of the optimum (" + anch + " / " + exact + ")",
                 anch <= exact && anch >= 0.99 * exact);
+    }
+
+    /** The alignment of a seed to itself that is known in advance is the calculated one. */
+    private static void alone() {
+        Random rnd = new Random(6);
+        int bad = 0;
+        int[] whole = new int[2];
+        for (int t = 0; t < 120; t++) {
+            String unit = dna(rnd, 3 + rnd.nextInt(400));
+            String s = switch (t % 4) {
+                case 0 -> dna(rnd, 40 + rnd.nextInt(900));
+                case 1 -> dna(rnd, 1001 + rnd.nextInt(2000));
+                case 2 -> mutate(rnd, unit.repeat(1 + 2500 / unit.length()), 0.05, 0.01);
+                default -> dna(rnd, 500) + unit + dna(rnd, 700) + unit;
+            };
+            byte[] seed = FamilyAligner.encode(s);
+            FamilyAligner al = new FamilyAligner(seed, 1_000_000L);
+            boolean known = al.isWholeAlone();
+            whole[known ? 1 : 0]++;
+            FamilyAligner.Alignment r = al.align(seed.clone());                      // calculated, for it is another array
+            boolean all = r != null && r.seedStart() == 0 && r.copyStart() == 0 && new String(r.ops()).equals("M".repeat(seed.length));
+            bad += known && !(all && r.score() == al.align(seed).score()) ? 1 : 0;
+        }
+        TestRunner.eq("a seed that is whole alone aligns to itself so", 0, bad);
+        TestRunner.ok("most seeds are: " + whole[1] + ", tandem ones with a frequent beginning are not: " + whole[0], whole[1] > 80 && whole[0] > 3);
+        TestRunner.ok("nor is one with an unknown base", !new FamilyAligner(FamilyAligner.encode(dna(rnd, 200) + "n")).isWholeAlone());
+    }
+
+    /** The ways through the gaps and ends of a chain, calculated in part, are those of all cells. */
+    private static void corners() {
+        Random rnd = new Random(7);
+        int bad = 0;
+        int below = 0;
+        int reached = 0;
+        for (int t = 0; t < 400; t++) {
+            String a = dna(rnd, rnd.nextInt(t % 5 == 0 ? 400 : 60));
+            String b = switch (t % 3) {
+                case 0 -> dna(rnd, rnd.nextInt(200));
+                case 1 -> mutate(rnd, a, 0.2, 0.05);
+                default -> mutate(rnd, a, 0.1, 0.02) + dna(rnd, rnd.nextInt(300));
+            };
+            if (t % 7 == 0 && a.length() > 9) {
+                a = a.substring(0, 5) + "nnn" + a.substring(8);
+            }
+            byte[] q = FamilyAligner.encode("ac" + a + "g");
+            byte[] s = FamilyAligner.encode("t" + b + "ca");
+            int q1 = q.length - 1;
+            int s1 = s.length - 2;
+            FamilyAligner.Ops all = new FamilyAligner.Ops();
+            FamilyAligner.Ops part = new FamilyAligner.Ops();
+            FamilyAligner.trace(q, 2, q1, s, 1, s1, true, Integer.MIN_VALUE / 2, all);
+            int one = FamilyAligner.oneGap(q, 2, q1, s, 1, s1);
+            FamilyAligner.trace(q, 2, q1, s, 1, s1, true, one, part);
+            below += one <= FamilyAligner.score(q, 2, s, 1, all.toArray()) ? 1 : 0;
+            bad += Arrays.equals(all.toArray(), part.toArray()) ? 0 : 1;
+
+            all = new FamilyAligner.Ops();
+            part = new FamilyAligner.Ops();
+            int[] x = FamilyAligner.trace(q, 2, q1, s, 1, s1, false, Integer.MIN_VALUE / 2, all);
+            int[] y = FamilyAligner.extend(q, 2, q1, s, 1, s1, part);
+            reached += x[0] > 0 ? 1 : 0;
+            bad += Arrays.equals(x, y) && Arrays.equals(all.toArray(), part.toArray()) ? 0 : 1;
+        }
+        TestRunner.eq("400 corners: the same ways as through all cells", 0, bad);
+        TestRunner.eq("one gap is never better than the best way", 400, below);
+        TestRunner.ok("many are extended: " + reached, reached > 150);
     }
 
     private static void significance() {

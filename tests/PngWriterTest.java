@@ -26,6 +26,7 @@ final class PngWriterTest {
     static void run() throws Exception {
         TestRunner.suite("PngWriter");
         firstUseOfFonts();
+        blankStrips();
         File file = File.createTempFile("totalrepeats", ".png");
         try {
             Random rnd = new Random(9);
@@ -73,6 +74,54 @@ final class PngWriterTest {
             TestRunner.eq("resolution unit is the metre", 1, (int) b[at + 8]);
         } finally {
             Files.deleteIfExists(file.toPath());
+        }
+    }
+
+    /** Strips known to be blank are not drawn; the file is the same to the byte. */
+    private static void blankStrips() throws Exception {
+        File drawn = File.createTempFile("totalrepeats", ".png");
+        File known = File.createTempFile("totalrepeats", ".png");
+        try {
+            int differing = 0;
+            int calls = 0;
+            AtomicInteger n = new AtomicInteger();
+            int[] colours = {2, 6, 40, 700};                  // 1, 4, 8 and 24 bits per pixel
+            for (int t = 0; t < 24; t++) {
+                BufferedImage image = new BufferedImage(90 + t, 200, BufferedImage.TYPE_INT_RGB);
+                Graphics2D g = image.createGraphics();
+                g.setColor(Color.WHITE);
+                g.fillRect(0, 0, 200, 200);
+                g.drawImage(image(new Random(t), 60, 20, colours[t % 4]), 5, 3, null);
+                g.setColor(Color.WHITE);
+                g.fillRect(0, 22, 200, 1);
+                if (t % 3 > 0) {
+                    g.setColor(Color.BLACK);
+                    g.drawLine(9, 100 * (t % 3) - 1, 50, 100 * (t % 3) - 1);     // the last row of a strip, or of the image
+                }
+                g.dispose();
+                int line = t % 3 > 0 ? 100 * (t % 3) - 1 : -9;
+                write(image, drawn, 20);
+                PngWriter.write(image.getWidth(), 200, 47244, known, new PngWriter.Painter() {
+                    @Override
+                    public void paint(Graphics2D to, int top, int bottom) {
+                        n.incrementAndGet();
+                        to.drawImage(image, 0, 0, null);
+                    }
+
+                    @Override
+                    public boolean blank(int top, int bottom) {
+                        return top >= 22 && (line < top || line >= bottom);
+                    }
+                }, 20);
+                differing += Arrays.equals(Files.readAllBytes(drawn.toPath()), Files.readAllBytes(known.toPath())) ? 0 : 1;
+                differing += differing(image, ImageIO.read(known));
+            }
+            calls = n.get();
+            TestRunner.eq("strips known to be blank: the same files", 0, differing);
+            TestRunner.ok("most strips were not drawn: " + calls + " of 480 were", calls < 200);
+        } finally {
+            Files.deleteIfExists(drawn.toPath());
+            Files.deleteIfExists(known.toPath());
         }
     }
 

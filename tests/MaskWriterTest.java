@@ -24,12 +24,12 @@ final class MaskWriterTest {
             System.setOut(new PrintStream(OutputStream.nullOutputStream()));
             // around one line and around the 64 KB in which the file is written
             for (int l : new int[]{0, 1, 69, 70, 71, 140, 64_500, 64_600, 64_610, 64_620, 64_630, 129_220, 200_000}) {
-                w.writeBytes(1, c, 0, l);
+                w.bytes(1, c, 0, l).write();
                 if (!Files.readString(file, StandardCharsets.US_ASCII).equals(plain("second", c, 0, l))) {
                     wrong += l + " ";
                 }
             }
-            w.writeBytes(0, c, 33, 1_000);
+            w.bytes(0, c, 33, 1_000).write();
             part = Files.readString(file, StandardCharsets.US_ASCII);
         } finally {
             System.setOut(out);

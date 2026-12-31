@@ -166,6 +166,7 @@ public final class TestRunner {
         guard("SequencesClustering", SequencesClusteringTest::run);
         guard("PangenomeAnalysis", PangenomeAnalysisTest::run);
         guard("PngWriter", PngWriterTest::run);
+        guard("FileQueue", FileQueueTest::run);
         guard("FamilyAligner", FamilyAlignerTest::run);
         guard("TandemUnit", TandemUnitTest::run);
         guard("FamilyTable", FamilyTableTest::run);

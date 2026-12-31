@@ -15,6 +15,8 @@ final class FamilySearchTest {
         oldCopies();
         chance();
         optimal();
+        records();
+        diagonals();
         library();
     }
 
@@ -125,6 +127,65 @@ final class FamilySearchTest {
         TestRunner.ok("the same on one thread", Arrays.equals(z, one.get(2)));
         TestRunner.eq("no families, nothing to search", 0,
                 new FamilySearch(store, 80, true).search(new byte[3][], List.of(new long[0], new long[0], new long[0])).size());
+    }
+
+    /** Records of all sizes, one of several chunks, are searched together; the threads change nothing. */
+    private static void records() {
+        Random rnd = new Random(16);
+        String element = random(rnd, 400);
+        byte[][] consensus = {null, null, FamilyAligner.encode(element)};
+        List<String> records = new ArrayList<>();
+        List<Long> places = new ArrayList<>();
+        long at = 0;
+        for (int r = 0; r < 30; r++) {
+            StringBuilder s = new StringBuilder(random(rnd, r == 7 ? 524_100 : r % 6 == 0 ? r % 4 * 7 : 300 + rnd.nextInt(3000)));
+            for (int c = (r % 6 == 0) ? 0 : 1 + r % 3; c > 0; c--) {
+                places.add(at + s.length());
+                s.append(mutate(rnd, element, 0.1)).append(random(rnd, r == 7 ? 300_000 : 200));       // the first of record 7 lies across two chunks
+            }
+            records.add(s.toString());
+            at += s.length();
+        }
+        SeqStore store = new SeqStore(records.toArray(String[]::new));
+        List<long[]> blocks = List.of(new long[0], new long[]{places.get(1), 400}, new long[]{places.get(0), 400, places.get(5), -400});
+        List<FamilySearch.Hit> hits = new FamilySearch(store, 80, true).search(consensus, blocks);
+        int found = 0;
+        for (int i = 0; i < places.size(); i++) {
+            long p = places.get(i);
+            boolean hit = hits.stream().anyMatch(h -> Math.abs(h.start() - p) < 40 && Math.abs(h.end() - p - 400) < 40);
+            found += hit == (i != 0 && i != 5) ? 1 : 0;
+        }
+        TestRunner.eq("every copy in 30 records is found but those in blocks", places.size(), found);
+        TestRunner.ok("no alignment goes on in the next record", hits.stream().allMatch(h -> store.segmentOf(h.start()) == store.segmentOf(h.end() - 1)));
+        TestRunner.eq("one thread finds the same in the same order", hits.toString(), new FamilySearch(store, 80, false).search(consensus, blocks).toString());
+        TestRunner.eq("no records, no copies", 0, new FamilySearch(new SeqStore(new String[0]), 80, true).search(consensus, List.of()).size());
+    }
+
+    /** The small table of the diagonals tells the same as one with a place for each. */
+    private static void diagonals() {
+        Random rnd = new Random(17);
+        int bad = 0;
+        int covered = 0;
+        for (int size : new int[]{1 << 6, 1 << 14, 1 << 17}) {
+            long[] table = new long[size];
+            FamilySearch.Diagonals d = new FamilySearch.Diagonals(size);
+            for (int p = 0; p < 40_000; p++) {
+                for (int k = 0; k < 4; k++) {
+                    int diagonal = (rnd.nextInt(41) - 20) * (rnd.nextBoolean() ? 1 << 14 : 1 << 17) + rnd.nextInt(3) * (1 << rnd.nextInt(12)) - 5;
+                    int slot = diagonal & size - 1;
+                    boolean want = (int) (table[slot] >> 32) == diagonal && (int) table[slot] > p;
+                    bad += d.covers(diagonal, p) == want ? 0 : 1;
+                    covered += want ? 1 : 0;
+                    if (!want) {
+                        int end = p + 1 + rnd.nextInt(rnd.nextInt(10) == 0 ? 3000 : 20);
+                        table[slot] = (long) diagonal << 32 | end;
+                        d.set(diagonal, end, p);
+                    }
+                }
+            }
+        }
+        TestRunner.eq("the table of the diagonals forgets nothing and invents nothing", 0, bad);
+        TestRunner.ok("covered " + covered + " times", covered > 5000);
     }
 
     /** The score of what is found is that of the best local alignment, computed cell by cell. */

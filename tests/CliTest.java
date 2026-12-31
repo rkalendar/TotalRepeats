@@ -39,6 +39,7 @@ final class CliTest {
             outputFilter(tmp);
             multiFasta(tmp);
             extract(tmp);
+            foreignNames(tmp);
             familyAlignment(tmp);
             familyTable(tmp);
             browserTracks(tmp);
@@ -226,6 +227,59 @@ final class CliTest {
                 && Files.readString(dir.resolve("dup.fasta"), UTF_8).contains(">dup a"));
         TestRunner.ok("a record named after its own file leaves the input intact",
                 Files.exists(dir.resolve("x_2.fasta")) && Files.readString(in, UTF_8).contains(">dup b"));
+    }
+
+    // ── names in any language, in all modes ─────────────────────────────────
+
+    /** Regression: a file with a name that is not ASCII could not be read, and -joint went on without it. */
+    private static void foreignNames(Path tmp) throws Exception {
+        final String[] names = {"\u0445\u0440\u043e\u043c\u043e\u0441\u043e\u043c\u0430", "caf\u00e9", "\u67d3\u8272\u4f53\ud83e\uddec"};
+        final Path in = Files.createDirectories(tmp.resolve("\u0438\u043c\u0435\u043d\u0430"));
+        final java.util.Random rnd = new java.util.Random(12);
+        final StringBuilder unit = new StringBuilder();
+        for (int i = 0; i < 600; i++) {
+            unit.append("acgt".charAt(rnd.nextInt(4)));
+        }
+        final StringBuilder fasta = new StringBuilder("\ufeff");             // with the mark some editors write
+        for (String name : names) {
+            fasta.append('>').append(name).append(" 1\n").append(unit).append("n".repeat(40)).append(unit).append('\n');
+        }
+        Files.writeString(in.resolve("a.fasta"), fasta, UTF_8);
+        Files.writeString(in.resolve("b.fasta"), ">b\n" + unit + "\n", UTF_8);
+
+        final Path out = tmp.resolve("foreign");
+        runMain(in.toString(), "-out=" + out, "-gff3", "-msa");
+        TestRunner.eq("a file with foreign names is read", 0, lastStatus);
+        boolean all = true;
+        for (int i = 0; i < names.length; i++) {
+            for (String suffix : new String[]{".gff", ".msk", ".svg", ".consensus.fasta"}) {
+                final Path file = out.resolve("a.fasta_" + (i + 1) + suffix);
+                all &= suffix.startsWith(".cons") || Files.readString(file, UTF_8).contains(names[i]);
+            }
+        }
+        TestRunner.ok("each table, mask and figure has the name of its record", all);
+
+        final Path joint = tmp.resolve("foreign_joint");
+        runMain(in.toString(), "-out=" + joint, "-joint");
+        final String table = Files.readString(joint.resolve("report.gff"), UTF_8);
+        TestRunner.ok("-joint: every record is there", lastStatus == 0 && java.util.Arrays.stream(names).allMatch(table::contains));
+        TestRunner.ok("-joint: the masks have the names", Files.readString(joint.resolve("a.fasta_1_.msk"), UTF_8).startsWith(">" + names[0]));
+
+        final Path mask = out.resolve("a.fasta_1.msk");
+        final Path back = tmp.resolve("foreign_back");
+        runMain(mask.toString(), "-readmask", "-out=" + back);
+        TestRunner.ok("-readmask reads the mask back", lastStatus == 0
+                && Files.readString(back.resolve("a.fasta_1.msk_1.gff"), UTF_8).contains(names[0]));
+        runMain(out.resolve("a.fasta_1.gff").toString(), "-readgff", "-out=" + back);
+        TestRunner.ok("-readgff the table", lastStatus == 0
+                && Files.readString(back.resolve("a.fasta_1.gff.svg"), UTF_8).contains(names[0]));
+        runMain(in.resolve("a.fasta").toString(), "-extunique", "-out=" + back);
+        TestRunner.ok("-extunique", lastStatus == 0 && Files.readString(back.resolve("a.fasta_2.report"), UTF_8).contains(names[1]));
+        final String compared = new FileMasksComparator().AnalysisFiles(mask.toString(), mask.toString()).toString();
+        TestRunner.ok("the comparison of masks", compared.contains(names[0]) && !compared.contains("ERROR"));
+        runMain(in.resolve("a.fasta").toString(), "-extract", "-out=" + back);
+        TestRunner.ok("-extract, without the mark", Files.readString(back.resolve("caf\u00e9.fasta"), UTF_8).startsWith(">" + names[1])
+                && Files.readString(back.resolve("report.txt"), UTF_8).startsWith(">" + names[0]));
     }
 
     // ── -msa: one alignment per family plus the consensus file ──────────────
