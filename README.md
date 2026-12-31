@@ -458,9 +458,9 @@ The masker finds repeats by equal k-mers, and two old copies differ from each ot
 
 | Sequence | Coverage without the option | With `-sensitive` | Search time | Found by chance |
 |---|---:|---:|---:|---:|
-| *Nomada* OX637925.1 (15 Mb) | 60.70 % | 65.02 % | 7 s | 757 bp |
-| *Arabidopsis* chromosome 3 (23 Mb) | 12.82 % | 18.25 % | 10 s | 0 |
-| Human chromosome 22 (51 Mb) | 33.22 % | 40.62 % | 25 s | 0 |
+| *Nomada* OX637925.1 (15 Mb) | 60.70 % | 65.02 % | 5 s | 757 bp |
+| *Arabidopsis* chromosome 3 (23 Mb) | 12.82 % | 18.25 % | 8 s | 0 |
+| Human chromosome 22 (51 Mb) | 33.22 % | 40.62 % | 23 s | 0 |
 
 Found by chance is what the same consensuses found, in one pass, in the sequence read backwards, which holds no real copies. What is found includes related genes, not only mobile elements.
 
@@ -749,12 +749,12 @@ Release 4.8.2 gains on inputs with hundreds of thousands of repeat blocks: it co
 
 The three `-joint` runs also completed with `-Xmx650m`, `-Xmx1150m` and `-Xmx2300m`, the last in 153 s.
 
-Release 4.11.1 gains on assemblies of many contigs. This is the assembly of *Drosophila eugracilis* (NCBI `GCF_018153835.1`, 2158 contigs, 165 Mb), with `-Xmx5g`; all 8641 files are the same with both releases:
+Release 4.11.1 gains on assemblies of many contigs. This is the assembly of *Drosophila eugracilis* (NCBI `GCF_018153835.1`, 2158 contigs, 165 Mb), with `-Xmx5g`; all 8641 files are the same with both releases, but for the version and the times in the reports:
 
 | Run | 4.11.0 | 4.11.1 |
 |---|---|---|
 | `-joint` | 131 s | 42 s |
-| `-joint -sensitive` | @OS@ s | @NS@ s |
+| `-joint -sensitive` | 636 s | 199 s |
 
 With `-Xmx1200m` both releases complete `-joint`, with `-Xmx900m` only 4.11.1.
 
@@ -1244,7 +1244,7 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 **4.11.1** — Genomes of thousands of contigs are analysed about three times faster, and FASTA files with names in any alphabet are read. All results are those of 4.11.0.
 
 - *Thousands of contigs.* The figures and tables of short records are written on all processor cores while the run goes on, and the pangenome analysis compares only the contigs that have a family in common. `-joint` on the assembly of *Drosophila eugracilis* (2158 contigs, 165 Mb) takes 42 s instead of 131 s and needs less memory (see [Measured runtimes](#measured-runtimes)).
-- *`-sensitive`.* The search for old copies is faster, most of all with many records: @S@.
+- *`-sensitive`.* The search for old copies is faster, most of all with many records: 153 s instead of 453 s on that assembly, 8 s instead of 10 s on *Arabidopsis* chromosome 3, 23 s instead of 25 s on human chromosome 22.
 - *Names in any alphabet.* A FASTA file whose names are not Latin, in UTF-8 or in the encoding of the system (for instance windows-1251), is read in all modes; reports and masks are written in UTF-8. Such a file used to stop the run.
 
 **4.11.0** — `-split` finds more borders and makes fewer false cuts, and the copies of a family vote on its library name. Runs without `-split` and without `-lib=` give the results of 4.10.0.
