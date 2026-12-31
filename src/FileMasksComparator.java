@@ -1,5 +1,4 @@
 import java.io.*;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.text.NumberFormat;
 import java.util.Locale;
@@ -43,7 +42,7 @@ public class FileMasksComparator {
         long len1 = 0;
         long len2 = 0;
 
-        try (BufferedReader br1 = InputFile.reader(p1, StandardCharsets.US_ASCII.newDecoder()); BufferedReader br2 = InputFile.reader(p2, StandardCharsets.US_ASCII.newDecoder())) {
+        try (BufferedReader br1 = InputFile.lines(p1); BufferedReader br2 = InputFile.lines(p2)) {
             FastaLetterIterator it1 = new FastaLetterIterator(br1);
             FastaLetterIterator it2 = new FastaLetterIterator(br2);
             name1 = it1.headerName();
@@ -136,6 +135,7 @@ public class FileMasksComparator {
         private String header = "";
         private String line = null;
         private int idx = 0;
+        private long lines = 0;
         private boolean headerParsed = false;
         private long seen = 0L;
 
@@ -155,11 +155,12 @@ public class FileMasksComparator {
         private void parseHeader() throws IOException {
             String first;
             while ((first = br.readLine()) != null) {
+                lines++;
                 if (first.isEmpty()) {
                     continue;
                 }
                 if (first.charAt(0) == '>') {
-                    header = first.substring(1).trim();
+                    header = InputFile.text(first).substring(1).trim();
                     break;
                 } else {
                     line = first;
@@ -175,6 +176,7 @@ public class FileMasksComparator {
             while (true) {
                 if (line == null || idx >= line.length()) {
                     line = br.readLine();
+                    lines++;
                     idx = 0;
                     if (line == null) {
                         return -1;
@@ -189,7 +191,9 @@ public class FileMasksComparator {
                     seen++;
                     return ch;
                 }
-
+                if (ch > 127) {
+                    throw InputFile.foreign(lines);
+                }
             }
         }
     }

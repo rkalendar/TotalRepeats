@@ -2397,7 +2397,7 @@ public final class SequencesClustering {
      * order: a few tandem arrays may need more time than all other blocks together, and must
      * not wait for each other in one thread.
      */
-    private static void forEachInTurn(int n, IntConsumer step) {
+    static void forEachInTurn(int n, IntConsumer step) {
         final AtomicInteger next = new AtomicInteger();
         final int workers = Math.min(n, threads());
         IntStream.range(0, workers).parallel().forEach(w -> {

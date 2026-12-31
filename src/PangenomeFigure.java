@@ -379,15 +379,17 @@ final class PangenomeFigure {
             return;
         }
         double maxH = root.height > 0 ? root.height : 1.0;
-        treeNode(sb, root, leafX, top, bottom, maxH);
+        final PangenomeAnalysis.Node[] order = PangenomeAnalysis.postorder(root);
+        final double[] middle = new double[order.length];
+        for (int i = 0; i < order.length; i++) {
+            final PangenomeAnalysis.Node t = order[i];
+            middle[i] = (t.leaf >= 0) ? leafX[t.leaf]
+                    : bracket(sb, t, middle[i - 2 * t.right.size], middle[i - 1], top, bottom, maxH);
+        }
     }
 
-    private double treeNode(StringBuilder sb, PangenomeAnalysis.Node t, double[] leafX, int top, int bottom, double maxH) {
-        if (t.leaf >= 0) {
-            return leafX[t.leaf];
-        }
-        double lx = treeNode(sb, t.left, leafX, top, bottom, maxH);
-        double rx = treeNode(sb, t.right, leafX, top, bottom, maxH);
+    /** Joins the children of {@code t}, drawn at {@code lx} and {@code rx}, and returns the middle. */
+    private double bracket(StringBuilder sb, PangenomeAnalysis.Node t, double lx, double rx, int top, int bottom, double maxH) {
         double yy = bottom - (bottom - top) * (t.height / maxH);
         double ly = bottom - (bottom - top) * (t.left.height / maxH);
         double ry = bottom - (bottom - top) * (t.right.height / maxH);

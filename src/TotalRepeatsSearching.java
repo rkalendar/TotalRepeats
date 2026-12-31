@@ -235,6 +235,10 @@ public final class TotalRepeatsSearching {
      * {@code -maskonly} ends the run after the masks.
      */
     private void runCombined(int k, boolean fst, CombineSource source) throws IOException {
+        withFiles(() -> combineMasked(k, fst, source));
+    }
+
+    private void combineMasked(int k, boolean fst, CombineSource source) throws IOException {
         startTime = System.nanoTime();
 
         // Global coordinates are long: the concatenation of all sequences may exceed
@@ -432,8 +436,7 @@ public final class TotalRepeatsSearching {
                 Files.createDirectories(parent);
             }
 
-            // Buffered ASCII writer for speed and clarity
-            try (BufferedWriter w = Files.newBufferedWriter(out, StandardCharsets.US_ASCII)) {
+            try (BufferedWriter w = Files.newBufferedWriter(out, StandardCharsets.UTF_8)) {
                 w.write(filePath);
                 if (nseq > 1) {     // name the record this report belongs to
                     w.write(" ");
@@ -580,6 +583,10 @@ public final class TotalRepeatsSearching {
      * the masks are written and the statistics printed, and that is all.
      */
     public void RunCombining(int k, boolean fst) throws IOException {
+        withFiles(() -> combine(k, fst));
+    }
+
+    private void combine(int k, boolean fst) throws IOException {
         startTime = System.nanoTime();
 
         long[] seqslen = new long[nseq];
@@ -786,6 +793,10 @@ public final class TotalRepeatsSearching {
     }
 
     public void RunThroughMask(int k, boolean fst) throws IOException {
+        withFiles(() -> runMaskedRecords(k, fst));
+    }
+
+    private void runMaskedRecords(int k, boolean fst) throws IOException {
         for (int i = 0; i < nseq; i++) {
             int l = seq[i].length();
             repeatslen = 0;
@@ -839,6 +850,10 @@ public final class TotalRepeatsSearching {
     }
 
     public void RunThroughGFF(String inputGFFfile, int k) throws IOException {
+        withFiles(() -> drawTable(inputGFFfile, k));
+    }
+
+    private void drawTable(String inputGFFfile, int k) throws IOException {
         seq = new String[1];
         sname = new String[1];
         nseq = 1;
@@ -859,6 +874,10 @@ public final class TotalRepeatsSearching {
     }
 
     public void Run(int k, boolean fst) throws IOException {
+        withFiles(() -> runRecords(k, fst));
+    }
+
+    private void runRecords(int k, boolean fst) throws IOException {
         for (int i = 0; i < nseq; i++) {
             int l = seq[i].length();
             repeatslen = 0;
@@ -1032,6 +1051,17 @@ public final class TotalRepeatsSearching {
 
     // ===================================================================
 
+    /** Runs {@code work}, whose files are written meanwhile, and waits for the last of them. */
+    private void withFiles(FileQueue.Output work) throws IOException {
+        if (!MaskOnly && sname != null) {
+            RepeatFigure.makeReady(sname);
+        }
+        try (FileQueue queue = new FileQueue()) {
+            files = queue;
+            work.write();
+        }
+    }
+
     /**
      * The renderer for the current state of this run. A fresh instance is built
      * per figure because {@code bb} and {@code filePath} are reassigned as the
@@ -1050,7 +1080,7 @@ public final class TotalRepeatsSearching {
     }
 
     private void SavingMask(int n, int[] m, int[] ssr) throws IOException {
-        masks().writeMask(n, m, ssr);
+        files.add(seq[n].length(), masks().mask(n, m, ssr));
     }
 
     private void SavingMask3(String maskedfile, int n, int[] m, int[] ssr) throws IOException {
@@ -1058,7 +1088,7 @@ public final class TotalRepeatsSearching {
     }
 
     private void SavingMask2(int n, byte[] c, int x1, int x2) throws IOException {
-        masks().writeBytes(n, c, x1, x2);
+        files.add(x2 - x1, masks().bytes(n, c, x1, x2));
     }
 
     /**
@@ -1089,7 +1119,7 @@ public final class TotalRepeatsSearching {
     }
 
     private void SavingGFF(String reportfile, int n, int l, int[] h) throws IOException {
-        annotations().writeTable(reportfile, n, l, h);
+        files.add(l, annotations().table(reportfile, n, l, h));
         if (writeGff3 || writeBed) {
             String base = reportfile.isEmpty() ? filePath + "_" + (n + 1) : reportfile;
             BrowserTracks tracks = new BrowserTracks(sname[n], l, bb, refclust, refsname);
@@ -1226,18 +1256,19 @@ public final class TotalRepeatsSearching {
     }
 
     private void SavingSVG(String reportfile, int k, int n, int len, int dw, int dh, int[] seqslen) throws IOException {
-        figure().writeSvg(reportfile, k, n, len, dw, dh, seqslen);
+        files.add(len, figure().svg(reportfile, k, n, len, dw, dh, seqslen));
     }
 
     private void SavingSVGLong(String reportfile, int k, long len, int dw, int dh, long[] seqslen, ArrayList<long[]> bbL) throws IOException {
         figure().writeSvgLong(reportfile, k, len, dw, dh, seqslen, bbL);
     }
 
-    private void SavingPicture(String reportfile, int k, int n, int len, int dw, int dh, int[] seqslen) {
-        figure().writePng(reportfile, k, n, len, dw, dh, seqslen);
+    private void SavingPicture(String reportfile, int k, int n, int len, int dw, int dh, int[] seqslen) throws IOException {
+        files.add(len, figure().png(reportfile, k, n, len, dw, dh, seqslen));
     }
 
 
+    private FileQueue files;            // the files being written, during a run
     private long maskduration = 0;
     private double gaps = 0;
     private double gapslen = 0;

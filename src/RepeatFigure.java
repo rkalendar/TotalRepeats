@@ -8,6 +8,7 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Locale;
 
 /**
@@ -40,6 +41,9 @@ final class RepeatFigure {
     /** Pixels above and below its position that a cluster row may cover, generously. */
     private static final int ROW_REACH = 40;
 
+    /** The row of all blocks together, below the scale and the names. */
+    private static final int OVERVIEW_Y = 60;
+
     /** Repeat blocks per cluster, in the coordinates of the sequence being drawn. */
     private final ArrayList<int[]> bb;
     /** Sequence names, used for the ruler labels. */
@@ -58,16 +62,17 @@ final class RepeatFigure {
 
     // ── Entry points ────────────────────────────────────────────────────────
 
-    /** Writes the SVG figure for a single sequence. */
-    void writeSvg(String reportfile, int k, int n, int len, int dw, int dh, int[] seqslen)
-            throws IOException {
+    /** Announces the SVG figure for a single sequence; the result writes it. */
+    FileQueue.Output svg(String reportfile, int k, int n, int len, int dw, int dh, int[] seqslen) {
         int b = Math.min(bb.size(), MAX_CLUSTERS);
         int z = calculateClusterStep(b);
         float dotSize = calculateDotSize(b);
         int width = calculateWidth(k, len, dw, MAX_IMAGE_DIMENSION, MIN_IMAGE_WIDTH);
         int height = calculateHeight(b, z, dh, MAX_IMAGE_DIMENSION, MIN_IMAGE_HEIGHT, STEP_PADDING);
 
-        SaveSVG(reportfile, k, n, len, b, z, width, height, dotSize, seqslen);
+        final String svgfile = nameOf(reportfile, n, ".svg");
+        System.out.println("Saving SVG " + (width + 100) + "x" + (height + 200) + " : " + svgfile);
+        return () -> SaveSVG(svgfile, k, n, len, b, z, width, height, dotSize, seqslen);
     }
 
     /**
@@ -89,24 +94,32 @@ final class RepeatFigure {
     }
 
     /**
-     * Writes the PNG figure. A failure to write the image is reported but not
-     * propagated: the annotation and mask outputs are already on disk by then,
+     * Announces the PNG figure; the result writes it. A failure to write the image is
+     * reported but not propagated: the annotation and mask outputs are already on disk by then,
      * and losing the raster copy should not fail the run.
      */
-    void writePng(String reportfile, int k, int n, int len, int dw, int dh, int[] seqslen) {
+    FileQueue.Output png(String reportfile, int k, int n, int len, int dw, int dh, int[] seqslen) {
         int b = Math.min(bb.size(), MAX_CLUSTERS);
         int z = calculateClusterStep(b);
         float dotSize = calculateDotSize(b);
         int width = calculateWidth(k, len, dw, MAX_IMAGE_DIMENSION, MIN_IMAGE_WIDTH);
         int height = calculateHeight(b, z, dh, MAX_IMAGE_DIMENSION, MIN_IMAGE_HEIGHT, STEP_PADDING);
 
-        try {
-            SaveImage(reportfile, k, n, len, b, z, width, height, dotSize, seqslen);
-        } catch (IOException e) {
-            // Non-fatal: the GFF/mask outputs are already written; report the
-            // image failure clearly on stderr rather than as a stdout success line.
-            System.err.println("ERROR: failed to save image " + reportfile + " — " + e.getMessage());
-        }
+        final String pngfile = nameOf(reportfile, n, ".png");
+        System.out.println("Saving picture " + (width + 100) + "x" + (height + 200) + " : " + pngfile);
+        return () -> {
+            try {
+                SaveImage(pngfile, k, n, len, b, z, width, height, dotSize, seqslen);
+            } catch (IOException e) {
+                // Non-fatal: the GFF/mask outputs are already written; report the
+                // image failure clearly on stderr rather than as a stdout success line.
+                System.err.println("ERROR: failed to save image " + reportfile + " — " + e.getMessage());
+            }
+        };
+    }
+
+    private String nameOf(String reportfile, int n, String suffix) {
+        return !reportfile.isEmpty() ? reportfile + suffix : (nseq == 1) ? filePath + suffix : filePath + "_" + (n + 1) + suffix;
     }
 
     // ── Shared helpers ──────────────────────────────────────────────────────
@@ -187,16 +200,6 @@ final class RepeatFigure {
 
     private void SaveSVG(String svgfile, int k, int n, int l, int b, int z, int width, int height, float dotSize, int[] seqslen) throws IOException {
         final double nucleotidesPerPixel = (double) width / l;
-        if (svgfile.length() == 0) {
-            svgfile = filePath + "_" + (n + 1) + ".svg";
-            if (nseq == 1) {
-                svgfile = filePath + ".svg";
-            }
-        } else {
-            svgfile = svgfile + ".svg";
-        }
-
-        System.out.println("Saving SVG " + (width + 100) + "x" + (height + 200) + " : " + svgfile);
         StringBuilder sb = new StringBuilder(1 << 20); // pre-allocate
         // SVG header
         sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -439,43 +442,61 @@ final class RepeatFigure {
         final double inchToMeter = 0.0254;
         double nucleotidesPerPixel = (double) width / l;
 
-        if (pngfile.length() == 0) {
-            pngfile = filePath + "_" + (n + 1) + ".png";
-            if (nseq == 1) {
-                pngfile = filePath + ".png";
+        PngWriter.write(width + 100, height + 200, (int) (DPI / inchToMeter), new File(pngfile), new PngWriter.Painter() {
+            @Override
+            public boolean blank(int top, int bottom) {
+                boolean blank = !reaches(OVERVIEW_Y, top, bottom);
+                for (int i = 0; blank && i < b; i++) {
+                    blank = bb.get(i).length < 2 || !reaches(clusterRowY(i, z), top, bottom);
+                }
+                return blank;
+            }
+
+            @Override
+            public void paint(Graphics2D g2d, int top, int bottom) {
+                g2d.setStroke(new BasicStroke(dotSize));
+                g2d.setColor(Color.WHITE);
+                g2d.fillRect(0, top, width + 100, bottom - top);
+                if (reaches(OVERVIEW_Y, top, bottom)) {
+                    drawTop(g2d, k, n, l, width, nucleotidesPerPixel, seqslen);
+                }
+                drawClusters(g2d, b, z, nucleotidesPerPixel, top, bottom);
+            }
+        }, Color.WHITE, Color.BLACK, STR_COLOR, Color.BLUE, Color.RED, OVERVIEW_COLOR);
+    }
+
+    /** The scale and the names, all of it above the row of all blocks. */
+    private void drawTop(Graphics2D g2d, int k, int n, int l, int width, double nucleotidesPerPixel, int[] seqslen) {
+        g2d.setColor(Color.BLACK);
+        g2d.setFont(TOP_FONT);
+        drawLinesAndLabels(g2d, k, l, width, seqslen);
+        if (seqslen.length > 0) {
+            int x1 = 0;
+            for (int i = 0; i < seqslen.length; i++) {
+                x1 = (int) (x1 * nucleotidesPerPixel);
+                g2d.drawLine(x1 + 50, 1, x1 + 50, 55);
+                g2d.drawString(sname[i], x1 + 65, 18);
+                g2d.drawString("1", x1 + 55, 50);
+                x1 = seqslen[i];
             }
         } else {
-            pngfile = pngfile + ".png";
+            g2d.drawLine(50, 1, 50, 20);
+            g2d.drawString(sname[n], 65, 18);
         }
+    }
 
-        System.out.println("Saving picture " + (width + 100) + "x" + (height + 200) + " : " + pngfile);
-        makeReady(TOP_FONT, seqslen.length > 0 ? sname : new String[]{sname[n]});
-        makeReady(TOP_FONT, String.format(Locale.ROOT, "%,d", 1234567890));
+    /**
+     * To be called once before the figures of records with these names are drawn: several
+     * figures are drawn at a time, and none may be the first to use a character.
+     */
+    static void makeReady(String[] names) {
+        final StringBuilder ascii = new StringBuilder();
+        for (char c = ' '; c < 127; c++) {
+            ascii.append(c);
+        }
+        makeReady(TOP_FONT, ascii.toString());
         makeReady(LABEL_FONT, "0123456789");
-        PngWriter.write(width + 100, height + 200, (int) (DPI / inchToMeter), new File(pngfile), (g2d, top, bottom) -> {
-            g2d.setStroke(new BasicStroke(dotSize));
-            g2d.setColor(Color.WHITE);
-            g2d.fillRect(0, top, width + 100, bottom - top);
-            g2d.setColor(Color.BLACK);
-            g2d.setFont(TOP_FONT);
-
-            drawLinesAndLabels(g2d, k, l, width, seqslen);
-            if (seqslen.length > 0) {
-                int x1 = 0;
-                for (int i = 0; i < seqslen.length; i++) {
-                    x1 = (int) (x1 * nucleotidesPerPixel);
-                    g2d.drawLine(x1 + 50, 1, x1 + 50, 55);
-                    g2d.drawString(sname[i], x1 + 65, 18);
-                    g2d.drawString("1", x1 + 55, 50);
-                    x1 = seqslen[i];
-                }
-            } else {
-                g2d.drawLine(50, 1, 50, 20);
-                g2d.drawString(sname[n], 65, 18);
-            }
-
-            drawClusters(g2d, b, z, nucleotidesPerPixel, top, bottom);
-        }, Color.WHITE, Color.BLACK, STR_COLOR, Color.BLUE, Color.RED, OVERVIEW_COLOR);
+        makeReady(TOP_FONT, Arrays.stream(names).filter(s -> s.chars().anyMatch(c -> c < ' ' || c > 126)).toArray(String[]::new));
     }
 
     /**
@@ -543,11 +564,11 @@ final class RepeatFigure {
             int[] z7 = bb.get(i);
 
             // Gray lines at height 22
-            for (int j = 0; reaches(60, top, bottom) && j < z7.length - 1; j += 2) {
+            for (int j = 0; reaches(OVERVIEW_Y, top, bottom) && j < z7.length - 1; j += 2) {
                 int x1 = 50 + (int) (z7[j] * w1);
                 int x2 = (z7[j + 1] > 0) ? 50 + (int) ((z7[j] + z7[j + 1]) * w1) : 50 + (int) ((z7[j] - z7[j + 1]) * w1);
                 g2d.setColor(OVERVIEW_COLOR);
-                g2d.drawLine(x1, 60, x2, 60); // draw dark gray line (x1, y, x2, y)
+                g2d.drawLine(x1, OVERVIEW_Y, x2, OVERVIEW_Y); // draw dark gray line (x1, y, x2, y)
             }
 
             int y = clusterRowY(i, z);

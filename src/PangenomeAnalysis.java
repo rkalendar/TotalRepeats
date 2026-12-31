@@ -2,6 +2,7 @@ import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -10,8 +11,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Random;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicIntegerArray;
+import java.util.function.IntFunction;
 import java.util.function.ObjLongConsumer;
 import java.util.stream.IntStream;
 
@@ -166,6 +170,8 @@ public final class PangenomeAnalysis {
     private long[] specBp;
     private double[] expPan, expCore, expNew;   // rarefaction, index n = 1..N (0 unused)
     private double heapsAlpha = Double.NaN, heapsKappa = Double.NaN, heapsGamma = Double.NaN;
+    private final int[][] members;         // family -> genomes that have it, ascending
+    private final int[][] held;            // genome -> its families, ascending
     private int[][] shared, union;
     private double[][] jaccard, jaccardAccessory, brayCurtis;
     private Node tree;
@@ -188,6 +194,13 @@ public final class PangenomeAnalysis {
     public PangenomeAnalysis(ArrayList<long[]> bb, long[] seqslen, String[] names,
                              int[] refclust, String[] refsname,
                              int[] recordGenome, String[] genomeNames) {
+        this(bb, seqslen, names, refclust, refsname, recordGenome, genomeNames, null);
+    }
+
+    /** @param sparse how the genomes are compared, for the tests; null = in the way that is less work */
+    PangenomeAnalysis(ArrayList<long[]> bb, long[] seqslen, String[] names,
+                      int[] refclust, String[] refsname,
+                      int[] recordGenome, String[] genomeNames, Boolean sparse) {
         int nRecords = seqslen.length;
         this.seqslen = seqslen;
         this.recordNames = uniqueNames(names);
@@ -268,8 +281,14 @@ public final class PangenomeAnalysis {
 
         computeSpectrum();
         computeRarefaction();
-        long[][] presence = presenceBits();
-        computeDistances(presence);
+        members = members();
+        held = held();
+        long[][] presence = (sparse != null ? sparse : isSparse()) ? null : presenceBits();
+        if (presence == null) {
+            computeSparseDistances();
+        } else {
+            computeDistances(presence);
+        }
         computeTree();
         computeSupport(presence);
         computePatterns();
@@ -456,6 +475,98 @@ public final class PangenomeAnalysis {
         return new double[]{slope, Math.exp(icpt)};
     }
 
+    private int[][] members() {
+        final int[][] m = new int[families.size()][];
+        for (int i = 0; i < m.length; i++) {
+            final int[] count = families.get(i).count;
+            m[i] = new int[families.get(i).frequency];
+            for (int g = 0, n = 0; g < nGenomes; g++) {
+                if (count[g] > 0) {
+                    m[i][n++] = g;
+                }
+            }
+        }
+        return m;
+    }
+
+    private int[][] held() {
+        final int[] n = new int[nGenomes];
+        for (int[] m : members) {
+            for (int g : m) {
+                n[g]++;
+            }
+        }
+        final int[][] h = new int[nGenomes][];
+        for (int g = 0; g < nGenomes; g++) {
+            h[g] = new int[n[g]];
+        }
+        for (int i = members.length - 1; i >= 0; i--) {
+            for (int g : members[i]) {
+                h[g][--n[g]] = i;
+            }
+        }
+        return h;
+    }
+
+    /**
+     * Whether it is less work to visit, for every genome, the genomes that share a family with
+     * it than to compare all pairs by the bits of all families. It is for thousands of contigs,
+     * which hold a few families each; genomes proper have most families in common.
+     */
+    private boolean isSparse() {
+        long visits = 0;
+        for (int[] m : members) {
+            visits += (long) m.length * m.length;
+        }
+        return visits < (long) nGenomes * nGenomes * (families.size() + 63 >>> 6);
+    }
+
+    /** The same numbers as {@link #computeDistances}; each task writes the rows of one genome only. */
+    private void computeSparseDistances() {
+        final int N = nGenomes;
+        final int F = families.size();
+        final int[] accessory = new int[N];         // families of the genome that are not core
+        final long[] copies = new long[N];
+        final boolean[] core = new boolean[F];
+        for (int i = 0; i < F; i++) {
+            final Family f = families.get(i);
+            core[i] = "core".equals(f.category);
+            for (int g : members[i]) {
+                copies[g] += f.count[g];
+                accessory[g] += core[i] ? 0 : 1;
+            }
+        }
+        shared = new int[N][N];
+        union = new int[N][N];
+        jaccard = new double[N][N];
+        jaccardAccessory = new double[N][N];
+        brayCurtis = new double[N][N];
+        IntStream.range(0, N).parallel().forEach(a -> {
+            final int[] s = shared[a];
+            final int[] sa = new int[N];
+            final long[] common = new long[N];
+            for (int i : held[a]) {
+                final int[] count = families.get(i).count;
+                final int here = count[a];
+                final int notCore = core[i] ? 0 : 1;
+                for (int b : members[i]) {
+                    s[b]++;
+                    sa[b] += notCore;
+                    common[b] += Math.min(here, count[b]);
+                }
+            }
+            for (int b = 0; b < N; b++) {
+                final int u = held[a].length + held[b].length - s[b];
+                final int ua = accessory[a] + accessory[b] - sa[b];
+                final long sum = copies[a] + copies[b];
+                union[a][b] = u;
+                jaccard[a][b] = (u > 0) ? (double) s[b] / u : 1.0;
+                jaccardAccessory[a][b] = (ua > 0) ? (double) sa[b] / ua : 1.0;
+                brayCurtis[a][b] = (sum > 0) ? (double) (sum - 2 * common[b]) / sum : 0.0;
+            }
+        });
+    }
+
     /** Which families each genome holds: bit i of row g is set when family i is in genome g. */
     private long[][] presenceBits() {
         int F = families.size();
@@ -577,9 +688,8 @@ public final class PangenomeAnalysis {
                 d[a][b] = 1.0 - jaccard[a][b];
             }
         }
-        tree = upgma(d);
-        leafOrder = new int[nGenomes];
-        collectLeaves(tree, leafOrder, new int[1]);
+        tree = join(d);
+        leafOrder = Arrays.stream(postorder(tree)).filter(t -> t.leaf >= 0).mapToInt(t -> t.leaf).toArray();
     }
 
     /**
@@ -593,57 +703,84 @@ public final class PangenomeAnalysis {
      * where a full search for every merge takes O(N³). The merges are the same.
      */
     static Node upgma(double[][] dist) {
-        int n = dist.length;
+        final double[][] d = new double[dist.length][];
+        for (int i = 0; i < d.length; i++) {
+            d[i] = dist[i].clone();
+        }
+        return join(d);
+    }
+
+    /**
+     * {@link #upgma} in the matrix itself. A distance that a merge leaves as it is, as those of
+     * genomes with nothing in common, is not written, for the column costs more than the rest.
+     */
+    private static Node join(double[][] d) {
+        final int n = d.length;
         if (n == 0) {
             return null;
         }
-        Node[] nodes = new Node[n];
-        double[][] d = new double[n][];
+        final Node[] nodes = new Node[n];
+        final int[] live = new int[n];               // the rows not merged into another, ascending
+        final int[] near = new int[n];               // nearest live j > i (the lowest on ties), or -1
+        final double[] least = new double[n];        // the distance to it
         for (int i = 0; i < n; i++) {
             nodes[i] = new Node(i);
-            d[i] = dist[i].clone();
+            live[i] = i;
         }
-        boolean[] dead = new boolean[n];
-        int[] near = new int[n];             // nearest live j > i (the lowest on ties), or -1
         for (int i = 0; i < n; i++) {
-            near[i] = nearestAfter(d[i], i, dead);
+            near[i] = nearestAfter(d[i], live, i, n);
+            least[i] = (near[i] < 0) ? Double.POSITIVE_INFINITY : d[i][near[i]];
         }
         for (int alive = n; alive > 1; alive--) {
-            int bi = -1;
-            for (int i = 0; i < n; i++) {
-                if (!dead[i] && near[i] >= 0 && (bi < 0 || d[i][near[i]] < d[bi][near[bi]])) {
-                    bi = i;
+            int bi = live[0];
+            for (int x = 1; x < alive; x++) {
+                if (least[live[x]] < least[bi]) {
+                    bi = live[x];
                 }
             }
-            int bj = near[bi];
-            Node a = nodes[bi], b = nodes[bj];
+            final int bj = near[bi];
+            final Node a = nodes[bi], b = nodes[bj];
             nodes[bi] = new Node(a, b, d[bi][bj] / 2.0);
-            dead[bj] = true;
-            for (int k = 0; k < n; k++) {
-                if (!dead[k] && k != bi) {
-                    d[bi][k] = d[k][bi] = (a.size * d[bi][k] + b.size * d[bj][k]) / (a.size + b.size);
-                }
-            }
-            near[bi] = nearestAfter(d[bi], bi, dead);
-            for (int k = 0; k < bj; k++) {
-                if (dead[k] || k == bi) {
+            final int gone = Arrays.binarySearch(live, 0, alive, bj);
+            System.arraycopy(live, gone + 1, live, gone, alive - gone - 1);
+            final double[] rowI = d[bi], rowJ = d[bj];
+            for (int x = 0; x < alive - 1; x++) {
+                final int k = live[x];
+                if (k == bi) {
+                    near[k] = -2;                    // when its row is complete
                     continue;
                 }
-                if (near[k] == bj || near[k] == bi) {
-                    near[k] = nearestAfter(d[k], k, dead);
-                } else if (k < bi && (d[k][bi] < d[k][near[k]] || (d[k][bi] == d[k][near[k]] && bi < near[k]))) {
+                final double v = (a.size * rowI[k] + b.size * rowJ[k]) / (a.size + b.size);
+                if (v != rowI[k]) {
+                    rowI[k] = v;
+                    d[k][bi] = v;
+                }
+                if (k > bj) {
+                    continue;
+                }
+                if (k < bi && (v < least[k] || (v == least[k] && bi <= near[k]))) {
                     near[k] = bi;
+                    least[k] = v;
+                } else if (near[k] == bj || near[k] == bi) {
+                    near[k] = nearestAfter(d[k], live, x, alive - 1);
+                    least[k] = (near[k] < 0) ? Double.POSITIVE_INFINITY : d[k][near[k]];
                 }
             }
+            near[bi] = nearestAfter(rowI, live, Arrays.binarySearch(live, 0, alive - 1, bi), alive - 1);
+            least[bi] = (near[bi] < 0) ? Double.POSITIVE_INFINITY : rowI[near[bi]];
         }
         return nodes[0];                     // the lower index survives every merge
     }
 
-    private static int nearestAfter(double[] row, int i, boolean[] dead) {
+    /** The nearest of the live rows after the one at place {@code x}, or -1. */
+    private static int nearestAfter(double[] row, int[] live, int x, int alive) {
         int best = -1;
-        for (int j = i + 1; j < row.length; j++) {
-            if (!dead[j] && (best < 0 || row[j] < row[best])) {
-                best = j;
+        double least = Double.POSITIVE_INFINITY;
+        for (int y = x + 1; y < alive; y++) {
+            final double v = row[live[y]];
+            if (v < least) {
+                least = v;
+                best = live[y];
             }
         }
         return best;
@@ -677,11 +814,12 @@ public final class PangenomeAnalysis {
         }
         final List<Node> nodes = new ArrayList<>();
         final Map<Long, Integer> nodeOf = new HashMap<>();
-        collectGroups(tree, label, Double.NaN, (node, key) -> {
+        collectGroups(tree, label, true, (node, key) -> {
             nodeOf.put(key, nodes.size());
             nodes.add(node);
         });
 
+        final Queue<double[][]> matrices = new ConcurrentLinkedQueue<>();     // not in use, one for each thread
         final AtomicIntegerArray votes = new AtomicIntegerArray(nodes.size());
         IntStream.range(0, replicates).parallel().forEach(r -> {
             final Random rnd = new Random(mix(BOOTSTRAP_SEED + r));
@@ -691,13 +829,26 @@ public final class PangenomeAnalysis {
                 order[i] = order[j];
                 order[j] = i;
             }
-            final double[][] d = resampledDistances(presence, order, F, rnd);
+            final int[] drawn = new int[F];              // how often each family was drawn
+            for (int i = 0; i < F; i++) {
+                drawn[rnd.nextInt(F)]++;
+            }
+            double[][] d = matrices.poll();
+            if (d == null) {
+                d = new double[N][N];
+            }
+            if (presence == null) {
+                sparseDistances(order, drawn, d);
+            } else {
+                resampledDistances(presence, order, drawn, d);
+            }
             final long[] shuffled = new long[N];
             for (int i = 0; i < N; i++) {
                 shuffled[i] = label[order[i]];
             }
-            Node t = upgma(d);
-            collectGroups(t, shuffled, t.height, (node, key) -> {
+            Node t = join(d);
+            matrices.add(d);
+            collectGroups(t, shuffled, false, (node, key) -> {
                 Integer at = nodeOf.get(key);
                 if (at != null) {
                     votes.incrementAndGet(at);
@@ -710,17 +861,13 @@ public final class PangenomeAnalysis {
     }
 
     /**
-     * Jaccard distances over a random sample of the families, drawn with replacement.
-     * How often each family was drawn is held as bit planes (bit p of all counts in
+     * Writes to {@code d} the Jaccard distances over a random sample of the families, drawn with
+     * replacement. How often each family was drawn is held as bit planes (bit p of all counts in
      * plane p), so weighted intersections are population counts over whole words.
      */
-    private static double[][] resampledDistances(long[][] presence, int[] order, int F, Random rnd) {
-        final int N = order.length, words = presence[0].length;
-        final int[] drawn = new int[F];
-        int max = 0;
-        for (int i = 0; i < F; i++) {
-            max = Math.max(max, ++drawn[rnd.nextInt(F)]);
-        }
+    private static void resampledDistances(long[][] presence, int[] order, int[] drawn, double[][] d) {
+        final int N = order.length, words = presence[0].length, F = drawn.length;
+        final int max = Arrays.stream(drawn).max().orElse(0);
         final int planes = 32 - Integer.numberOfLeadingZeros(max);
         final long[][] plane = new long[planes][words];
         for (int i = 0; i < F; i++) {
@@ -732,7 +879,6 @@ public final class PangenomeAnalysis {
         for (int i = 0; i < N; i++) {
             size[i] = weight(presence[order[i]], presence[order[i]], plane);
         }
-        final double[][] d = new double[N][N];
         for (int i = 0; i < N; i++) {
             for (int j = i + 1; j < N; j++) {
                 int s = weight(presence[order[i]], presence[order[j]], plane);
@@ -740,7 +886,49 @@ public final class PangenomeAnalysis {
                 d[i][j] = d[j][i] = (u > 0) ? 1.0 - (double) s / u : 0.0;
             }
         }
-        return d;
+    }
+
+    /** The same distances from the families of each genome and the genomes of each family. */
+    private void sparseDistances(int[] order, int[] drawn, double[][] d) {
+        final int N = order.length;
+        final int[] place = new int[N];                  // genome -> position in this replicate
+        final int[] size = new int[N];
+        for (int i = 0; i < N; i++) {
+            place[order[i]] = i;
+            for (int f : held[order[i]]) {
+                size[i] += drawn[f];
+            }
+        }
+        final int[] common = new int[N];                 // by genome, all 0 between the rows
+        final int[] met = new int[N];
+        for (int i = 0; i < N; i++) {
+            final double[] row = d[i];
+            Arrays.fill(row, 1.0);
+            if (size[i] == 0) {                          // as every other one without families
+                for (int j = 0; j < N; j++) {
+                    row[j] = (size[j] == 0) ? 0.0 : 1.0;
+                }
+                continue;
+            }
+            int n = 0;
+            for (int f : held[order[i]]) {
+                final int times = drawn[f];
+                if (times > 0) {
+                    for (int g : members[f]) {
+                        if (common[g] == 0) {
+                            met[n++] = g;
+                        }
+                        common[g] += times;
+                    }
+                }
+            }
+            for (int m = 0; m < n; m++) {
+                final int g = met[m];
+                final int j = place[g];
+                row[j] = 1.0 - (double) common[g] / (size[i] + size[j] - common[g]);
+                common[g] = 0;
+            }
+        }
     }
 
     private static int weight(long[] a, long[] b, long[][] plane) {
@@ -757,20 +945,52 @@ public final class PangenomeAnalysis {
     }
 
     /**
-     * Visits the inner nodes below the root with the label of their genome set and
-     * returns the label of {@code t}. With a parent height given, a node of the same
-     * height as its parent is skipped: that group is not resolved.
+     * The nodes of a tree, children before their parent and the left one first. The root of a
+     * subtree at place i has its right child at i - 1 and its left child at i - 2 * right.size.
+     * Nothing here walks a tree by recursion: genomes with little in common join one by one,
+     * and the tree of thousands of contigs is then thousands of levels deep.
      */
-    private static long collectGroups(Node t, long[] label, double parentHeight, ObjLongConsumer<Node> visitor) {
-        if (t.leaf >= 0) {
-            return label[t.leaf];
+    static Node[] postorder(Node root) {
+        if (root == null) {
+            return new Node[0];
         }
-        double below = Double.isNaN(parentHeight) ? Double.NaN : t.height;
-        long key = collectGroups(t.left, label, below, visitor) ^ collectGroups(t.right, label, below, visitor);
-        if (t.size < label.length && !(parentHeight - t.height < 1e-12)) {
-            visitor.accept(t, key);
+        final Node[] order = new Node[2 * root.size - 1];
+        final Node[] waiting = new Node[root.size];
+        waiting[0] = root;
+        int n = 1;
+        for (int i = order.length - 1; i >= 0; i--) {
+            final Node t = waiting[--n];
+            order[i] = t;
+            if (t.leaf < 0) {
+                waiting[n++] = t.left;
+                waiting[n++] = t.right;
+            }
         }
-        return key;
+        return order;
+    }
+
+    /**
+     * Visits the inner nodes below the root with the label of their genome set. Unless
+     * {@code all}, a node of the same height as its parent is skipped: that group is not resolved.
+     */
+    private static void collectGroups(Node root, long[] label, boolean all, ObjLongConsumer<Node> visitor) {
+        final Node[] order = postorder(root);
+        final long[] key = new long[order.length];
+        for (int i = 0; i < order.length; i++) {
+            final Node t = order[i];
+            if (t.leaf >= 0) {
+                key[i] = label[t.leaf];
+                continue;
+            }
+            final int l = i - 2 * t.right.size;
+            key[i] = key[l] ^ key[i - 1];
+            for (int c : new int[]{l, i - 1}) {
+                final Node child = order[c];
+                if (child.leaf < 0 && (all || !(t.height - child.height < 1e-12))) {
+                    visitor.accept(child, key[c]);
+                }
+            }
+        }
     }
 
     /** Scrambles consecutive numbers into unrelated seeds (the SplitMix64 finaliser). */
@@ -780,41 +1000,29 @@ public final class PangenomeAnalysis {
         return z ^ (z >>> 31);
     }
 
-    private static void collectLeaves(Node t, int[] out, int[] pos) {
-        if (t == null) {
-            return;
-        }
-        if (t.leaf >= 0) {
-            out[pos[0]++] = t.leaf;
-            return;
-        }
-        collectLeaves(t.left, out, pos);
-        collectLeaves(t.right, out, pos);
-    }
-
     /**
      * Newick serialisation with branch lengths; names are made Newick-safe. An inner
      * node carries its bootstrap support, when known, as its label.
      */
     static String newick(Node t, String[] names) {
-        StringBuilder sb = new StringBuilder();
-        appendNewick(t, names, sb);
+        final StringBuilder sb = new StringBuilder();
+        final ArrayDeque<Object> next = new ArrayDeque<>();      // nodes, and the text between them
+        next.push(t);
+        while (!next.isEmpty()) {
+            final Object o = next.pop();
+            if (!(o instanceof Node node)) {
+                sb.append(o);
+            } else if (node.leaf >= 0) {
+                sb.append(newickSafe(names[node.leaf]));
+            } else {
+                sb.append('(');
+                next.push(":" + f6(node.height - node.right.height) + ")" + (node.support >= 0 ? node.support : ""));
+                next.push(node.right);
+                next.push(":" + f6(node.height - node.left.height) + ",");
+                next.push(node.left);
+            }
+        }
         return sb.append(';').toString();
-    }
-
-    private static void appendNewick(Node t, String[] names, StringBuilder sb) {
-        if (t.leaf >= 0) {
-            sb.append(newickSafe(names[t.leaf]));
-            return;
-        }
-        sb.append('(');
-        appendNewick(t.left, names, sb);
-        sb.append(':').append(f6(t.height - t.left.height)).append(',');
-        appendNewick(t.right, names, sb);
-        sb.append(':').append(f6(t.height - t.right.height)).append(')');
-        if (t.support >= 0) {
-            sb.append(t.support);
-        }
     }
 
     private static String newickSafe(String s) {
@@ -1027,7 +1235,7 @@ public final class PangenomeAnalysis {
      * {@code v} with exactly {@code digits} decimals (at most 9) and a decimal point:
      * the same text as {@code String.format(Locale.ROOT, "%.<digits>f", v)}, which
      * dominated the writing of large matrices. Values too close to a rounding tie to
-     * be decided in floating point, negative or large ones are left to the formatter.
+     * be decided in floating point, negative (also -0) or large ones are left to the formatter.
      */
     static String fixed(double v, int digits) {
         long unit = 1;
@@ -1037,7 +1245,7 @@ public final class PangenomeAnalysis {
         double scaled = v * unit;
         long whole = (long) scaled;
         double frac = scaled - whole;
-        if (!(v > 0 && scaled < 1e9) || Math.abs(frac - 0.5) < 1e-6) {
+        if (!((v > 0 || Double.doubleToRawLongBits(v) == 0) && scaled < 1e9) || Math.abs(frac - 0.5) < 1e-6) {
             return String.format(Locale.ROOT, "%." + digits + "f", v);
         }
         long q = (frac > 0.5) ? whole + 1 : whole;
@@ -1215,13 +1423,15 @@ public final class PangenomeAnalysis {
             // ── Pairwise ──
             w.write("== Pairwise genome comparison ==\n");
             w.write("genome_i\tgenome_j\tshared\tunion\tjaccard\tjaccard_accessory\tbray_curtis\n");
-            for (int a = 0; a < N; a++) {
+            writeRows(w, a -> {
+                final StringBuilder sb = new StringBuilder();
                 for (int b = a + 1; b < N; b++) {
-                    w.write(names[a] + "\t" + names[b] + "\t" + shared[a][b] + "\t" + union[a][b]
-                            + "\t" + f4(jaccard[a][b]) + "\t" + f4(jaccardAccessory[a][b])
-                            + "\t" + f4(brayCurtis[a][b]) + "\n");
+                    sb.append(names[a]).append('\t').append(names[b]).append('\t').append(shared[a][b]).append('\t').append(union[a][b])
+                            .append('\t').append(f4(jaccard[a][b])).append('\t').append(f4(jaccardAccessory[a][b]))
+                            .append('\t').append(f4(brayCurtis[a][b])).append('\n');
                 }
-            }
+                return sb.toString();
+            });
             w.write("\n");
 
             // ── Tree ──
@@ -1234,7 +1444,7 @@ public final class PangenomeAnalysis {
                 w.write("[bootstrap support of every group of genomes, % of " + replicates
                         + " resamplings of the families; also the node labels in the tree above]\n");
                 w.write("Support\tHeight\tGenomes\tGenome_names\n");
-                writeSupport(w, tree);
+                writeSupport(w);
                 w.write("\n");
             }
 
@@ -1345,23 +1555,38 @@ public final class PangenomeAnalysis {
         }
     }
 
-    /** One row per inner node below the root, from the root downwards. */
-    private void writeSupport(BufferedWriter w, Node t) throws IOException {
-        if (t.leaf >= 0) {
-            return;
-        }
-        if (t.support >= 0) {
-            char[] members = new char[nGenomes];
-            Arrays.fill(members, '0');
-            int[] leaves = new int[t.size];
-            collectLeaves(t, leaves, new int[1]);
-            for (int g : leaves) {
-                members[g] = '1';
+    /** Writes {@code text} of every genome in turn; the texts of some 500,000 pairs at a time are made in parallel. */
+    private void writeRows(BufferedWriter w, IntFunction<String> text) throws IOException {
+        final int step = Math.max(8, 500_000 / nGenomes);
+        for (int from = 0; from < nGenomes; from += step) {
+            for (String s : IntStream.range(from, Math.min(nGenomes, from + step)).parallel().mapToObj(text).toArray(String[]::new)) {
+                w.write(s);
             }
-            w.write(t.support + "\t" + f6(t.height) + "\t" + t.size + "\t" + genomesOf(new String(members), 12) + "\n");
         }
-        writeSupport(w, t.left);
-        writeSupport(w, t.right);
+    }
+
+    /** One row per inner node below the root, from the root downwards. */
+    private void writeSupport(BufferedWriter w) throws IOException {
+        final ArrayDeque<Node> next = new ArrayDeque<>();
+        next.push(tree);
+        int before = 0;                              // leaves to the left of the node
+        while (!next.isEmpty()) {
+            final Node t = next.pop();
+            if (t.leaf >= 0) {
+                before++;
+                continue;
+            }
+            if (t.support >= 0) {
+                char[] members = new char[nGenomes];
+                Arrays.fill(members, '0');
+                for (int i = before; i < before + t.size; i++) {
+                    members[leafOrder[i]] = '1';
+                }
+                w.write(t.support + "\t" + f6(t.height) + "\t" + t.size + "\t" + genomesOf(new String(members), 12) + "\n");
+            }
+            next.push(t.right);
+            next.push(t.left);
+        }
     }
 
     /**
@@ -1473,15 +1698,14 @@ public final class PangenomeAnalysis {
             for (int g = 0; g < nGenomes; g++) {
                 sb.append("\t").append(names[g]);
             }
-            sb.append("\n");
-            for (int a = 0; a < nGenomes; a++) {
-                sb.append(names[a]);
+            w.write(sb.append("\n").toString());
+            writeRows(w, a -> {
+                final StringBuilder row = new StringBuilder(names[a]);
                 for (int b = 0; b < nGenomes; b++) {
-                    sb.append("\t").append(f4(1.0 - jaccard[a][b]));
+                    row.append('\t').append(f4(1.0 - jaccard[a][b]));
                 }
-                sb.append("\n");
-            }
-            w.write(sb.toString());
+                return row.append('\n').toString();
+            });
         }
     }
 

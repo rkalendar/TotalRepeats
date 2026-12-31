@@ -84,21 +84,18 @@ final class AnnotationWriter {
         this.startTime = st.startTime();
     }
 
-    void writeTable(String reportfile, int n, int l, int[] h) throws IOException {
-        String b = sname[n];
-        long duration = (System.nanoTime() - startTime) / 1000000000;
+    /** Announces the table of record {@code n}; the result writes it. */
+    FileQueue.Output table(String reportfile, int n, int l, int[] h) {
+        final String file = !reportfile.isEmpty() ? reportfile + ".gff" : (h.length > 0) ? filePath + ".gff" : filePath + "_" + (n + 1) + ".gff";
+        final long duration = (System.nanoTime() - startTime) / 1000000000;
+        System.out.println("Saving report file: " + file);
+        return () -> writeTable(file, n, l, h, duration);
+    }
 
-        if (reportfile.length() == 0) {
-            reportfile = filePath + "_" + (n + 1) + ".gff";
-            if (h.length > 0) {
-                reportfile = filePath + ".gff";
-            }
-        } else {
-            reportfile = reportfile + ".gff";
-        }
+    private void writeTable(String reportfile, int n, int l, int[] h, long duration) throws IOException {
+        String b = sname[n];
 
         try (FileWriter fileWriter = new FileWriter(reportfile); BufferedWriter bufferedWriter = new BufferedWriter(fileWriter)) {
-            System.out.println("Saving report file: " + reportfile);
             StringBuilder sr = new StringBuilder();
             sr.append("#TotalRepeats " + TotalRepeats.VERSION + " (2024-2026) by Ruslan Kalendar (ruslan.kalendar@helsinki.fi) https://github.com/rkalendar/TotalRepeats\n");
             sr.append("#kmer=").append(kmerln).append("\n").append("#Minimal repeat block size=").append(minlenseq).append("\n");

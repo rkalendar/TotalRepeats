@@ -37,6 +37,7 @@ final class FamilyAligner {
 
     static final long EXACT_CELLS = 25_000_000L;
     static final long FALLBACK_CELLS = 100_000_000L;
+    private static final long DIRECT_CELLS = 4_000L;       // fewer are traced without looking for the end first
     private static final long TRACE_CELLS = 64_000_000L;   // one byte each, per thread
 
     static final int ANCHOR_K = 15;
@@ -115,6 +116,11 @@ final class FamilyAligner {
         if (copy.length == 0 || seed.length == 0) {
             return null;
         }
+        if (copy == seed && isWholeAlone()) {
+            byte[] ops = new byte[seed.length];
+            Arrays.fill(ops, PAIR);
+            return new Alignment(0, 0, ops, MATCH * seed.length);
+        }
         int minScore = minimalScore(copy);
         long cells = (long) copy.length * seed.length;
         if (cells <= exactCells) {
@@ -125,6 +131,31 @@ final class FamilyAligner {
             return a;
         }
         return (cells <= FALLBACK_CELLS) ? alignExact(copy, minScore) : null;
+    }
+
+    /**
+     * Whether it is certain without a calculation that the seed aligned to itself is one row of
+     * pairs. In the exact route nothing else has as high a score. In the anchored one the first
+     * k-mer must be an anchor: the match that begins there takes the whole seed, and as no chain
+     * can be better and none comes before it, it is the chain. Unknown bases are left to {@link #align}.
+     */
+    boolean isWholeAlone() {
+        if (MATCH * seed.length < minimalScore(seed)) {
+            return false;
+        }
+        for (byte b : seed) {
+            if (b > 3) {
+                return false;
+            }
+        }
+        if ((long) seed.length * seed.length <= exactCells) {
+            return true;
+        }
+        int same = 0;
+        for (int p = 0; p + ANCHOR_K <= seed.length; p++) {
+            same += Arrays.equals(seed, p, p + ANCHOR_K, seed, 0, ANCHOR_K) ? 1 : 0;
+        }
+        return same > 0 && same <= MAX_SEED_HITS;
     }
 
     // ── Significance ────────────────────────────────────────────────────────────
@@ -304,11 +335,11 @@ final class FamilyAligner {
     /**
      * Gotoh alignment of q[q0,q1) and s[s0,s1) from its top-left corner, with traceback.
      * {@code global} ends in the opposite corner; otherwise the end is the best-scoring
-     * cell (an extension). When the {@code score} of a global alignment is known, only the cells are
-     * computed that its path can reach: every gap costs a part of the score that equal bases
+     * cell (an extension). When the {@code score} of a global alignment, or a lower one, is known, only the cells
+     * are computed that its path can reach: every gap costs a part of the score that equal bases
      * would give. Appends the operations and returns {copy, seed} bases used.
      */
-    private static int[] trace(byte[] q, int q0, int q1, byte[] s, int s0, int s1, boolean global, int score, Ops out) {
+    static int[] trace(byte[] q, int q0, int q1, byte[] s, int s0, int s1, boolean global, int score, Ops out) {
         int n = q1 - q0;
         int m = s1 - s0;
         // n = pairs + insertions and score <= 2 pairs - 2 insertions - 2 deletions bound the insertions
@@ -427,7 +458,7 @@ final class FamilyAligner {
         int s0 = chain[0][1];
         byte[] rc = reversed(copy, Math.max(0, c0 - END_WINDOW), c0);
         byte[] rs = reversed(seed, Math.max(0, s0 - END_WINDOW), s0);
-        int[] used = trace(rc, 0, rc.length, rs, 0, rs.length, false, NEG, ops);
+        int[] used = extend(rc, 0, rc.length, rs, 0, rs.length, ops);
         ops.reverseFrom(0);
         int copyStart = c0 - used[0];
         int seedStart = s0 - used[1];
@@ -435,18 +466,50 @@ final class FamilyAligner {
         int c = c0;
         int s = s0;
         for (int[] a : chain) {
-            trace(copy, c, a[0], seed, s, a[1], true, NEG, ops);
+            trace(copy, c, a[0], seed, s, a[1], true, oneGap(copy, c, a[0], seed, s, a[1]), ops);
             for (int t = 0; t < a[2]; t++) {
                 ops.add(PAIR);
             }
             c = a[0] + a[2];
             s = a[1] + a[2];
         }
-        trace(copy, c, Math.min(copy.length, c + END_WINDOW),
-                seed, s, Math.min(seed.length, s + END_WINDOW), false, NEG, ops);
+        extend(copy, c, Math.min(copy.length, c + END_WINDOW), seed, s, Math.min(seed.length, s + END_WINDOW), ops);
 
         byte[] o = ops.toArray();
         return new Alignment(seedStart, copyStart, o, score(copy, copyStart, seed, seedStart, o));
+    }
+
+    /**
+     * Extends an alignment from the top-left corner of q[q0,q1) and s[s0,s1) to the cell with the best
+     * score. That score is positive, or nothing is added, so neither side takes twice as many bases as
+     * the other. Where there is much to calculate, the cell is found first, and only the way to it traced.
+     */
+    static int[] extend(byte[] q, int q0, int q1, byte[] s, int s0, int s1, Ops out) {
+        q1 = (int) Math.min(q1, q0 + 2L * (s1 - s0));
+        s1 = (int) Math.min(s1, s0 + 2L * (q1 - q0));
+        if ((long) (q1 - q0) * (s1 - s0) <= DIRECT_CELLS) {
+            return trace(q, q0, q1, s, s0, s1, false, NEG, out);
+        }
+        byte[] a = Arrays.copyOfRange(q, q0, q1);
+        byte[] b = Arrays.copyOfRange(s, s0, s1);
+        int[] end = scan(a, a.length, b, b.length, true, Integer.MAX_VALUE);
+        return trace(a, 0, end[1], b, 0, end[2], true, end[0], out);
+    }
+
+    /** The best score of q[q0,q1) and s[s0,s1) with all their bases and one gap at most: no global alignment is worse. */
+    static int oneGap(byte[] q, int q0, int q1, byte[] s, int s0, int s1) {
+        int pairs = Math.min(q1 - q0, s1 - s0);
+        int score = 0;
+        for (int i = 1; i <= pairs; i++) {
+            score += pairScore(q[q1 - i], s[s1 - i]);
+        }
+        int best = score;                            // the gap comes first; now it moves to the end
+        for (int i = 0; i < pairs && q1 - q0 != s1 - s0; i++) {
+            score += pairScore(q[q0 + i], s[s0 + i]) - pairScore(q[q1 - pairs + i], s[s1 - pairs + i]);
+            best = Math.max(best, score);
+        }
+        int gap = Math.abs((q1 - q0) - (s1 - s0));
+        return (gap == 0) ? best : best - GAP_FIRST - (gap - 1) * GAP_NEXT;
     }
 
     /** Recomputes the score of a finished alignment from its operations. */
@@ -630,7 +693,7 @@ final class FamilyAligner {
 
     // ── Growable arrays ─────────────────────────────────────────────────────────
 
-    private static final class Ops {
+    static final class Ops {
 
         private byte[] data = new byte[256];
         private int size;

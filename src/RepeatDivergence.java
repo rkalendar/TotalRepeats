@@ -131,6 +131,9 @@ final class RepeatDivergence {
             return FamilyAligner.encode(store.substring(z[0], z[0] + z[1]));
         }
         final byte[][] copies = sample(z);
+        if (copies.length <= 2 && new FamilyAligner(copies[0], EXACT_CELLS).isWholeAlone()) {
+            return copies[0];                   // the base of the seed is as frequent as that of the only other copy
+        }
         final FamilyAligner.Alignment[] a = new FamilyAligner.Alignment[copies.length];
         align(copies[0], copies, a);
         return consensus(copies[0], count(copies[0].length, copies, a));

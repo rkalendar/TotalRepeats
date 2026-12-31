@@ -4,8 +4,8 @@ import java.io.IOException;
 import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
-import java.io.InputStreamReader;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -21,7 +21,7 @@ public class TotalRepeats {
     /** Release identifier, printed by -version, in the help header, at the start of
      *  every run and in the header of every annotation table, so that any output
      *  file can be traced to the build that produced it. */
-    public static final String VERSION = "4.11.0";
+    public static final String VERSION = "4.11.1";
 
     /** Boolean mode flags, canonical form: leading dashes stripped, lowercased. */
     private static final Set<String> KNOWN_FLAGS = Set.of(
@@ -986,7 +986,7 @@ public class TotalRepeats {
         String parentDir = resolveOutputDir(inputFile, outdir);
         Path input = Paths.get(inputFile);
 
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(InputFile.open(input))); BufferedWriter report = new BufferedWriter(new FileWriter(parentDir + File.separator + "report.txt", !used.isEmpty()))) {
+        try (BufferedReader reader = InputFile.lines(input); BufferedWriter report = new BufferedWriter(new FileWriter(parentDir + File.separator + "report.txt", !used.isEmpty()))) {
             System.out.println("\nTotalRepeats " + VERSION + " - running...");
             long l = 0;
             long r = 0;
@@ -995,6 +995,7 @@ public class TotalRepeats {
             BufferedWriter writer = null;
 
             while ((line = reader.readLine()) != null) {
+                line = InputFile.text(line);
                 if (line.contains(">")) {
                     if (writer != null) {
                         writeExtractTotals(report, l, r);
@@ -1056,6 +1057,11 @@ public class TotalRepeats {
             base = "record_" + n;
         } else if (base.matches("(?i)con|prn|aux|nul|com[1-9]|lpt[1-9]")) {
             base = "_" + base;   // device names Windows reserves whatever the extension
+        }
+        try {
+            Paths.get(dir, base);
+        } catch (InvalidPathException e) {           // letters this system cannot have in a name
+            base = base.replaceAll("[^ -~]", "_");
         }
         Path out = Paths.get(dir, base + ".fasta");
         for (int k = 2; used.contains(out.getFileName().toString().toLowerCase(Locale.ROOT))

@@ -36,13 +36,15 @@ final class MaskWriter {
         this.repeatslen = repeatslen;
     }
 
-    void writeMask(int n, int[] m, int[] ssr) throws IOException {
-        String maskedfile = filePath + "_" + (n + 1) + ".msk";
-        if (nseq == 1) {
-            maskedfile = filePath + ".msk";
-        }
+    /** Announces the mask of record {@code n}; the result writes it. */
+    FileQueue.Output mask(int n, int[] m, int[] ssr) {
+        final String file = (nseq == 1) ? filePath + ".msk" : filePath + "_" + (n + 1) + ".msk";
+        System.out.println("Saving masked file: " + file);
+        return () -> writeMask(file, n, m, ssr);
+    }
+
+    private void writeMask(String maskedfile, int n, int[] m, int[] ssr) throws IOException {
         try (FileWriter fileWriter = new FileWriter(maskedfile)) {
-            System.out.println("Saving masked file: " + maskedfile);
 
             byte[] c = seq[n].toUpperCase(Locale.ROOT).getBytes();
 // UPPER letter to lower for repeats            
@@ -119,13 +121,17 @@ final class MaskWriter {
     // Used by the combined runs, whose file path already names the record
     // (input file, plus "_i_" for a multi-record one), so the record number
     // is not appended a second time.
-    void writeBytes(int n, byte[] c, int x1, int x2) throws IOException {
-        String maskedfile = filePath + ".msk";
+    /** Announces the mask {@code c} of record {@code n}; the result writes it. */
+    FileQueue.Output bytes(int n, byte[] c, int x1, int x2) {
+        final String file = filePath + ".msk";
+        System.out.println("Saving masked file: " + file);
+        return () -> writeBytes(file, n, c, x1, x2);
+    }
 
-        System.out.println("Saving masked file: " + maskedfile);
+    private void writeBytes(String maskedfile, int n, byte[] c, int x1, int x2) throws IOException {
         Path out = Path.of(maskedfile);
         try (OutputStream os = new BufferedOutputStream(Files.newOutputStream(out), 1 << 16)) {   // a line is 71 bytes
-            os.write(('>' + sname[n] + " TotalRepeats mask\n").getBytes(StandardCharsets.US_ASCII));
+            os.write(('>' + sname[n] + " TotalRepeats mask\n").getBytes(StandardCharsets.UTF_8));
             final int width = 70;
             int i = x1;
             while (i < x2) {

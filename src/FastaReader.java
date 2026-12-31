@@ -1,5 +1,4 @@
 import java.io.*;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -100,23 +99,22 @@ public final class FastaReader {
 
     /** Parse a FASTA file with nucleotide normalization. */
     public static FastaReader fromPath(Path fastaPath) throws IOException {
-        try (BufferedReader br = InputFile.reader(fastaPath, StandardCharsets.US_ASCII.newDecoder())) {
-            return parse(br, true, fastaPath.getFileName().toString());
+        try (BufferedReader br = InputFile.lines(fastaPath)) {
+            return parse(br, true, true, fastaPath.getFileName().toString());
         }
     }
 
     /** Parse a FASTA file, preserving original casing (e.g. for soft-masking). */
     public static FastaReader fromPathRaw(Path fastaPath) throws IOException {
-        try (BufferedReader br = InputFile.reader(fastaPath, StandardCharsets.US_ASCII.newDecoder())) {
-            return parse(br, false, fastaPath.getFileName().toString());
+        try (BufferedReader br = InputFile.lines(fastaPath)) {
+            return parse(br, true, false, fastaPath.getFileName().toString());
         }
     }
 
     /** Parse FASTA content from a byte array with normalization. */
     public static FastaReader fromBytes(byte[] data) {
-        try (BufferedReader br = new BufferedReader(
-                new InputStreamReader(new ByteArrayInputStream(data), StandardCharsets.US_ASCII))) {
-            return parse(br, true, PLAIN_NAME);
+        try (BufferedReader br = InputFile.lines(new ByteArrayInputStream(data))) {
+            return parse(br, true, true, PLAIN_NAME);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -124,9 +122,8 @@ public final class FastaReader {
 
     /** Parse FASTA content from a byte array without normalization. */
     public static FastaReader fromBytesRaw(byte[] data) {
-        try (BufferedReader br = new BufferedReader(
-                new InputStreamReader(new ByteArrayInputStream(data), StandardCharsets.US_ASCII))) {
-            return parse(br, false, PLAIN_NAME);
+        try (BufferedReader br = InputFile.lines(new ByteArrayInputStream(data))) {
+            return parse(br, true, false, PLAIN_NAME);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -135,7 +132,7 @@ public final class FastaReader {
     /** Parse FASTA content from a String with normalization. */
     public static FastaReader fromString(String fasta) {
         try (BufferedReader br = new BufferedReader(new StringReader(fasta))) {
-            return parse(br, true, PLAIN_NAME);
+            return parse(br, false, true, PLAIN_NAME);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -178,15 +175,20 @@ public final class FastaReader {
      * Input with no header at all is read as one plain sequence named
      * {@code plainName}, provided it looks like one (see {@link #PLAIN_MIN_SHARE}).
      *
+     * <p>Names may be in any language; anywhere else a character that is not ASCII makes the
+     * file unreadable, as pictures and other files that are no text have to be told by it.
+     *
      * @param br        buffered reader positioned at the start of FASTA content
+     * @param bytes     whether the reader gives bytes, see {@link InputFile#lines}, and not text
      * @param normalize if true, map every residue through {@link #NUCLEOTIDE_TABLE};
      *                  if false, keep the original character (but still filter to valid nucleotides)
      * @param plainName name of the record read from header-less input
      */
-    private static FastaReader parse(BufferedReader br, boolean normalize, String plainName) throws IOException {
+    private static FastaReader parse(BufferedReader br, boolean bytes, boolean normalize, String plainName) throws IOException {
         List<String> names = new ArrayList<>();
         List<String> seqs = new ArrayList<>();
         int residueCount = 0;
+        long lineNumber = 0;
         long plainLetters = 0;   // letters before the first header, nucleotide codes or not
 
         String line;
@@ -195,6 +197,7 @@ public final class FastaReader {
         StringBuilder currentSeq = new StringBuilder(1 << 20); // ~1 MB initial capacity
 
         while ((line = br.readLine()) != null) {
+            lineNumber++;
             if (line.isEmpty()) {
                 continue;
             }
@@ -206,7 +209,7 @@ public final class FastaReader {
                     residueCount -= currentSeq.length();   // text before the first header
                 }
                 currentSeq.setLength(0);
-                currentName = line.substring(1).trim();
+                currentName = (bytes ? InputFile.text(line) : line).substring(1).trim();
                 names.add(currentName);
                 continue;
             }
@@ -221,6 +224,8 @@ public final class FastaReader {
                         n = 0;
                     }
                     kept[n++] = normalize ? (char) NUCLEOTIDE_TABLE[ch] : ch;
+                } else if (ch > 127 && bytes) {
+                    throw InputFile.foreign(lineNumber);
                 }
                 if (currentName == null && Character.isLetter(ch)) {
                     plainLetters++;
