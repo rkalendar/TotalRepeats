@@ -96,7 +96,7 @@ In addition, the `-homology` mode inverts the search to report **unique (single-
 | 🔎 **Unique sequence** | `-homology` masks all homologous sequence within and between genomes and keeps what is single-copy; `-extunique` extracts those regions |
 | 📊 **Vector and raster visualization** | PNG and SVG repeat landscapes, annotated maps, and comparative views, with adjustable dimensions (`image=`, `imgx=`) |
 | ⚡ **Deterministic multithreading** | Clustering and annotation run on all cores by default (`-normal` forces one thread) and give **identical, reproducible** output on every run, whatever the thread count |
-| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (1079 checks) needs only a JDK |
+| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (1127 checks) needs only a JDK |
 | 🏷️ **Provenance** | The release identifier is printed by `-version`, at the start of every run and in the header of every annotation table |
 
 ---
@@ -210,7 +210,7 @@ The script compiles `src/` together with `tests/` and runs `TestRunner`, which p
 each check and exits non-zero if any fails, so it can gate a build or a CI job:
 
 ```
-PASSED  1079 checks in 21 s
+PASSED  1127 checks in 21 s
 ```
 
 | Suite | Checks | Covers |
@@ -227,7 +227,7 @@ PASSED  1079 checks in 21 s
 | `MaskingSequenceTest` | 10 | exact block ends, also at the end of a sequence, the effect of `gap=`, and agreement with a plain count of both strands for k = 9–21 |
 | `MaskingPairwiseAlignmentSequenceTest` | 22 | the `-amask` masker: exact block ends, inverted and diverged copies in full, extension to both sides, `gap=`, STR exclusion, gap counts, comparison between sequences |
 | `KmerIndexTest` | 27 | the k-mer index of `-contain` against plain set intersections, in both orientations, also with unevenly spread k-mers; distinct k-mers without sorting; blocks that leave the index, the parts of a block, counts above 16 bits, counting in stretches |
-| `SharedRunsTest` | 22 | the part of a copy that `-contain` finds in the order of the seed: exact, diverged, with insertions and deletions, partial, unrelated; agreement with the plain definition, also when the search stops early, on both strands of a part of a text; the parts of a block exclude nothing that is covered; speed on tandem arrays and with a long seed |
+| `SharedRunsTest` | 24 | the part of a copy that `-contain` finds in the order of the seed: exact, diverged, with insertions and deletions, partial, unrelated; agreement with the plain definition, also when the search stops early, on both strands of a part of a text; the parts of a block exclude nothing that is covered; speed on tandem arrays and with a long seed; short and long containers |
 | `SequencesClusteringTest` | 53 | the shared-k-mer screen of the chance floor, the candidate scan with early rejection and `-contain` through its index, each against its plain definition; `-contain` and the default on diverged copies in both orientations, on all threads and on one; more blocks than are counted at a time; the table of the families; clustering a part again after blocks were cut, against all of them anew; the vote on the names of the families |
 | `PangenomeAnalysisTest` | 116 | the same report from both ways to compare genomes, trees thousands of levels deep, core / accessory / unique and tier classification, exact rarefaction checked against brute-force enumeration of genome subsets, Heaps' law on open and closed pangenomes, Jaccard / Bray–Curtis, UPGMA on a hand-solved matrix, presence patterns, copy-number statistics, record-to-file grouping, genomic fluidity and Chao2, bootstrap support against an exact probability and on tied trees, the fast distance, tree and number-formatting code against plain implementations |
 | `PngWriterTest` | 31 | figures read back pixel by pixel at every colour depth, the compressed data and its checksum, colours announced or not, recorded resolution, the first use of a font by several threads; blank strips that are not drawn |
@@ -236,8 +236,10 @@ PASSED  1079 checks in 21 s
 | `TandemUnitTest` | 44 | the unit of exact and diverged arrays, higher-order repeats, both strands; random sequences, elements with two terminal repeats and dispersed copies are no arrays |
 | `FamilyTableTest` | 9 | the family table against sums made by hand, library names, shares without gaps, the decimal point in every locale |
 | `BrowserTracksTest` | 2 | GFF3 and BED lines of known blocks: coordinates, strands, order, names, escapes |
-| `RepeatDivergenceTest` | 33 | divergence of copies: Kimura's formula, families calculated by hand, copies of known age on both strands, samples, the figure |
-| `FamilySearchTest` | 60 | the search of `-sensitive`: old copies on both strands, scores against brute force, no matches by chance, how blocks are added and extended, the elements of a library and the families they make; many records searched together |
+| `RepeatDivergenceTest` | 37 | divergence of copies: Kimura's formula, families calculated by hand, copies of known age on both strands, samples, the order of the families, the figure |
+| `FamilySearchTest` | 69 | the search of `-sensitive`: old copies on both strands, scores and ends against brute force, no matches by chance, how blocks are added and extended, the elements of a library and the families they make; many records searched together; many consensuses searched at once or in parts; the index of seeds, and the seeds worth an extension, side by side and one by one |
+| `GappedExtensionsTest` | 28 | many alignments with gaps calculated at a time: the same scores and ends as one by one, for unrelated, close, old and simple sequences, at the ends of text and consensuses; seeds in an alignment that the search has forgotten by then |
+| `UngappedExtensionsTest` | 5 | many seeds extended without gaps at a time: the same scores and ends as pair by pair, and which of them go on |
 | `BlockSplitterTest` | 35 | the cutting of `-split`: the place of the cut on both strands, in diverged copies and beside runs of N, whole elements left alone, pieces of one family joined again, as are those of an old copy |
 | `FamilyBordersTest` | 35 | borders that `-split` finds in the members of a family: ends and beginnings at one place, copies that go over it, duplicates, both strands, blocks that end before their element, small families |
 | `CliTest` | 340 | names in other alphabets in every mode, lenient integer parsing, token-based option parsing, `-pangroup=`, the directory output filter, per-record outputs of a multi-FASTA (including too-short and empty records), `-seqshow` sequences, `-extract` file naming, `-msa` outputs, the family table, GFF3 and BED against the annotation table, the `-landscape` tables against the family table, `-sensitive` against the mask and the coverage in every mode, also with a library, the masks and percentages of `-homology` against `-joint`, `-homology=between`, compressed input in every mode, the same files in every system language, file names, masking times and the coverage of all files in combined runs, `-amask`, `-readmask` and `-readgff` against the original run, best library match, exit status |
@@ -332,7 +334,7 @@ When working with large genomes, allocate additional heap memory using JVM flags
 | `-vector` | The default measure: the k-mers that blocks share and their order. Groups size-disparate homologous blocks (a short element within a longer one), diverged copies and reverse-complement copies. Builds a k-mer index costing ~4 bytes per distinct k-mer per block; above 2.1 billion k-mers the 4-mer composition is compared instead. See [Clustering measures](#clustering-measures) | Default measure |
 | `-contain` | The same measure and the same families, but by k-mers whatever their number, which is slow above 2.1 billion. No effect in `-homology`. See [Clustering measures](#clustering-measures) | Not selected |
 | `-help` | Show the usage guide and exit (aliases: `--help`, `-h`, `-?`, `/?`, `/h`, `/help`, and others — see [Basic Syntax](#basic-syntax)) | — |
-| `-version` | Print the release identifier (e.g. `TotalRepeats 4.11.1`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
+| `-version` | Print the release identifier (e.g. `TotalRepeats 4.11.2`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
 
 `-vector` and `-contain` are mutually exclusive; if both are supplied, `-contain` takes precedence. The leading dash is optional and names are case-insensitive: `-kmer=19`, `kmer=19` and `--KMER=19` are equivalent.
 
@@ -459,10 +461,10 @@ The masker finds repeats by equal k-mers, and two old copies differ from each ot
 | Sequence | Coverage without the option | With `-sensitive` | Search time | Found by chance |
 |---|---:|---:|---:|---:|
 | *Nomada* OX637925.1 (15 Mb) | 60.70 % | 65.02 % | 5 s | 757 bp |
-| *Arabidopsis* chromosome 3 (23 Mb) | 12.82 % | 18.25 % | 8 s | 0 |
-| Human chromosome 22 (51 Mb) | 33.22 % | 40.62 % | 23 s | 0 |
+| *Arabidopsis* chromosome 3 (23 Mb) | 12.82 % | 18.25 % | 9 s | 0 |
+| Human chromosome 22 (51 Mb) | 33.22 % | 40.62 % | 22 s | 0 |
 
-Found by chance is what the same consensuses found, in one pass, in the sequence read backwards, which holds no real copies. What is found includes related genes, not only mobile elements.
+The times are those of release 4.11.2 on a 4-core desktop computer (Intel Core i5-4570, 3.2 GHz, a 2013 CPU; JDK 26; `-Xmx6g`; median of three runs). Found by chance is what the same consensuses found, in one pass, in the sequence read backwards, which holds no real copies. What is found includes related genes, not only mobile elements.
 
 **Compared with RepeatMasker.** On human chromosome 22, RepeatMasker (the UCSC annotation of GRCh38) also calls 91 % of the added bases repeats; of all bases a default run leaves out, 39 % are. Most of the other 9 % belong to families that RepeatMasker does not have. The share of the annotated bases of mobile elements that is found, by the divergence of the copy from its consensus:
 
@@ -490,7 +492,7 @@ With `-lib=` the elements of the library are looked for along with the consensus
 | Human chromosome 20, with `-split` | 24.22 % | 32.63 % | 41.40 % | 420 |
 | *Arabidopsis* chromosome 3 | 12.82 % | 18.25 % | 21.81 % | 106 |
 
-The library is Repbase 20.12 (`humrep.ref`, 1045 entries; `athrep.ref`, 525). The search takes longer: 31 s instead of 25 s on chromosome 22, 20 s instead of 10 s on *Arabidopsis*. In 10 Mb of chromosome 22 read backwards no element of the library was found.
+The library is Repbase 20.12 (`humrep.ref`, 1045 entries; `athrep.ref`, 525). The search takes longer: on the same computer about 25 s instead of 22 s on chromosome 22, and 15 s instead of 9 s on *Arabidopsis*. In 10 Mb of chromosome 22 read backwards no element of the library was found.
 
 The share of the annotated bases of mobile elements found on chromosome 22, as in the table above:
 
@@ -756,7 +758,7 @@ Release 4.11.1 gains on assemblies of many contigs. This is the assembly of *Dro
 | `-joint` | 131 s | 42 s |
 | `-joint -sensitive` | 636 s | 199 s |
 
-With `-Xmx1200m` both releases complete `-joint`, with `-Xmx900m` only 4.11.1.
+With `-Xmx1200m` both releases complete `-joint`, with `-Xmx900m` only 4.11.1. These runs were made on another computer than the times of [`-sensitive`](#-sensitive--finding-old-copies).
 
 #### Choosing a measure
 
@@ -1241,6 +1243,12 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 ## Release notes
 
+**4.11.2** — The search of `-sensitive` is faster. All results are those of 4.11.1.
+
+- *`-sensitive`.* The extensions of the seeds, without and with gaps, are calculated many at a time, and the index of the consensuses is made by all threads from sorted parts. The search takes 22 s instead of 32 s on human chromosome 22 and 9 s instead of 12 s on *Arabidopsis* chromosome 3.
+- *`-sensitive` with `-lib=` on many short records.* A run over 60 contigs of *Drosophila melanogaster* (3.4 Mb) with `drorep.ref` of Repbase takes 14 s instead of 32 s.
+- *How this was measured.* Both releases ran on one computer (Intel Core i5-4570), on which 4.11.1 is slower than in the times given for it below; those are from another computer. All files of 14 runs on human, *Arabidopsis*, *Drosophila* and *Puccinia* sequences, in different modes, are the same with both releases, but for the times in the reports.
+
 **4.11.1** — Genomes of thousands of contigs are analysed about three times faster, and FASTA files with names in any alphabet are read. All results are those of 4.11.0.
 
 - *Thousands of contigs.* The figures and tables of short records are written on all processor cores while the run goes on, and the pangenome analysis compares only the contigs that have a family in common. `-joint` on the assembly of *Drosophila eugracilis* (2158 contigs, 165 Mb) takes 42 s instead of 131 s and needs less memory (see [Measured runtimes](#measured-runtimes)).
@@ -1384,14 +1392,14 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 If you use TotalRepeats in your research, please cite the software release you used. The release identifier is printed by `-version` and written into the header of every annotation table, so the version behind any result can always be recovered from the output itself. Machine-readable metadata are in [`CITATION.cff`](CITATION.cff) and [`.zenodo.json`](.zenodo.json).
 
-> Kalendar, R. (2026). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.11.1) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
+> Kalendar, R. (2027). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.11.2) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
 
 ```bibtex
-@software{Kalendar_TotalRepeats_2026,
+@software{Kalendar_TotalRepeats_2027,
   author  = {Kalendar, Ruslan},
   title   = {{TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families}},
-  version = {4.11.1},
-  year    = {2026},
+  version = {4.11.2},
+  year    = {2027},
   url     = {https://github.com/rkalendar/TotalRepeats},
   doi     = {10.5281/zenodo.23729460},
   note    = {Online version: https://digitalgens.org/repeats.html}
