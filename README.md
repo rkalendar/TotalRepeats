@@ -96,7 +96,7 @@ In addition, the `-homology` mode inverts the search to report **unique (single-
 | 🔎 **Unique sequence** | `-homology` masks all homologous sequence within and between genomes and keeps what is single-copy; `-extunique` extracts those regions |
 | 📊 **Vector and raster visualization** | PNG and SVG repeat landscapes, annotated maps, and comparative views, with adjustable dimensions (`image=`, `imgx=`) |
 | ⚡ **Deterministic multithreading** | Clustering and annotation run on all cores by default (`-normal` forces one thread) and give **identical, reproducible** output on every run, whatever the thread count |
-| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (1127 checks) needs only a JDK |
+| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (1143 checks) needs only a JDK |
 | 🏷️ **Provenance** | The release identifier is printed by `-version`, at the start of every run and in the header of every annotation table |
 
 ---
@@ -210,21 +210,21 @@ The script compiles `src/` together with `tests/` and runs `TestRunner`, which p
 each check and exits non-zero if any fails, so it can gate a build or a CI job:
 
 ```
-PASSED  1127 checks in 21 s
+PASSED  1143 checks in 21 s
 ```
 
 | Suite | Checks | Covers |
 |---|---|---|
 | `DnaTest` | 27 | complement / reverse-complement, IUPAC codes, normalisation, shared-table stability |
 | `InputFileTest` | 11 | compressed files: told by their content, one gzip member or many, cut and damaged files |
-| `FastaReaderTest` | 34 | record parsing, IUPAC normalisation, soft-mask-preserving raw mode, text before the first header, header-less sequences (and prose that is not one), long lines, names in other encodings, unmodifiable accessors |
+| `FastaReaderTest` | 39 | record parsing, IUPAC normalisation, soft-mask-preserving raw mode, text before the first header, header-less sequences (and prose that is not one), long lines, names in other encodings, files that arrive in pieces ending anywhere, unmodifiable accessors |
 | `SeqStoreTest` | 28 | segment boundaries, global-to-local coordinates, substrings spanning segments |
 | `LongIntHashMapTest` | 36 | insertion, tombstones, growth, `retainAtLeast`, `mergeInto` |
 | `LongCountSetTest` | 33 | saturating counts, the bit-49 packing and its k ≤ 21 bound, pruning |
-| `RepeatedKmersTest` | 10 | the k-mer counter of the masker against a plain count of both strands, in one pass and in several; the k-mers that two groups of sequences have in common; the STR scan across the borders of its stretches |
+| `RepeatedKmersTest` | 11 | the windows with repeated k-mers, as the masker marks them, against a plain count of both strands, in one pass and in several; the k-mers that two groups of sequences have in common; thousands of short and empty sequences; the STR scan across the borders of its stretches |
 | `MaskResultTest` | 23 | block extraction, length filtering, STR exclusion, the stretches of `-extunique` and the N in them, letter-range boundaries |
-| `MaskWriterTest` | 2 | the mask files of the combined runs against a plain definition of the format, at lengths around a line and around the write buffer |
-| `MaskingSequenceTest` | 10 | exact block ends, also at the end of a sequence, the effect of `gap=`, and agreement with a plain count of both strands for k = 9–21 |
+| `MaskWriterTest` | 3 | the mask files of the combined runs against a plain definition of the format, at lengths around a line and around the write buffer; the masks of short and long sequences with blocks that overlap |
+| `MaskingSequenceTest` | 14 | exact block ends, also at the end of a sequence, the effect of `gap=`, agreement with a plain count of both strands for k = 9–21, and blocks over the borders of the stretches in which they are built |
 | `MaskingPairwiseAlignmentSequenceTest` | 22 | the `-amask` masker: exact block ends, inverted and diverged copies in full, extension to both sides, `gap=`, STR exclusion, gap counts, comparison between sequences |
 | `KmerIndexTest` | 27 | the k-mer index of `-contain` against plain set intersections, in both orientations, also with unevenly spread k-mers; distinct k-mers without sorting; blocks that leave the index, the parts of a block, counts above 16 bits, counting in stretches |
 | `SharedRunsTest` | 24 | the part of a copy that `-contain` finds in the order of the seed: exact, diverged, with insertions and deletions, partial, unrelated; agreement with the plain definition, also when the search stops early, on both strands of a part of a text; the parts of a block exclude nothing that is covered; speed on tandem arrays and with a long seed; short and long containers |
@@ -232,11 +232,11 @@ PASSED  1127 checks in 21 s
 | `PangenomeAnalysisTest` | 116 | the same report from both ways to compare genomes, trees thousands of levels deep, core / accessory / unique and tier classification, exact rarefaction checked against brute-force enumeration of genome subsets, Heaps' law on open and closed pangenomes, Jaccard / Bray–Curtis, UPGMA on a hand-solved matrix, presence patterns, copy-number statistics, record-to-file grouping, genomic fluidity and Chao2, bootstrap support against an exact probability and on tied trees, the fast distance, tree and number-formatting code against plain implementations |
 | `PngWriterTest` | 31 | figures read back pixel by pixel at every colour depth, the compressed data and its checksum, colours announced or not, recorded resolution, the first use of a font by several threads; blank strips that are not drawn |
 | `FileQueueTest` | 6 | the files of short records written while the run goes on: all of them, a failure reported, the figures complete |
-| `FamilyAlignerTest` | 30 | optimal scores checked against brute-force Smith–Waterman, the choice among equal alignments, long gaps, the anchored route, rejection of unrelated sequence, stacking, consensus, coordinates on both strands; the parts of an anchored alignment calculated in full |
+| `FamilyAlignerTest` | 33 | optimal scores checked against brute-force Smith–Waterman, the choice among equal alignments, long gaps, the anchored route, rejection of unrelated sequence, stacking, consensus, coordinates on both strands; the parts of an anchored alignment calculated in full; a seed aligned to itself, told without a calculation and calculated |
 | `TandemUnitTest` | 44 | the unit of exact and diverged arrays, higher-order repeats, both strands; random sequences, elements with two terminal repeats and dispersed copies are no arrays |
 | `FamilyTableTest` | 9 | the family table against sums made by hand, library names, shares without gaps, the decimal point in every locale |
 | `BrowserTracksTest` | 2 | GFF3 and BED lines of known blocks: coordinates, strands, order, names, escapes |
-| `RepeatDivergenceTest` | 37 | divergence of copies: Kimura's formula, families calculated by hand, copies of known age on both strands, samples, the order of the families, the figure |
+| `RepeatDivergenceTest` | 39 | divergence of copies: Kimura's formula, families calculated by hand, copies of known age on both strands, samples, the order of the families, arrays of very different length, the figure |
 | `FamilySearchTest` | 69 | the search of `-sensitive`: old copies on both strands, scores and ends against brute force, no matches by chance, how blocks are added and extended, the elements of a library and the families they make; many records searched together; many consensuses searched at once or in parts; the index of seeds, and the seeds worth an extension, side by side and one by one |
 | `GappedExtensionsTest` | 28 | many alignments with gaps calculated at a time: the same scores and ends as one by one, for unrelated, close, old and simple sequences, at the ends of text and consensuses; seeds in an alignment that the search has forgotten by then |
 | `UngappedExtensionsTest` | 5 | many seeds extended without gaps at a time: the same scores and ends as pair by pair, and which of them go on |
@@ -334,7 +334,7 @@ When working with large genomes, allocate additional heap memory using JVM flags
 | `-vector` | The default measure: the k-mers that blocks share and their order. Groups size-disparate homologous blocks (a short element within a longer one), diverged copies and reverse-complement copies. Builds a k-mer index costing ~4 bytes per distinct k-mer per block; above 2.1 billion k-mers the 4-mer composition is compared instead. See [Clustering measures](#clustering-measures) | Default measure |
 | `-contain` | The same measure and the same families, but by k-mers whatever their number, which is slow above 2.1 billion. No effect in `-homology`. See [Clustering measures](#clustering-measures) | Not selected |
 | `-help` | Show the usage guide and exit (aliases: `--help`, `-h`, `-?`, `/?`, `/h`, `/help`, and others — see [Basic Syntax](#basic-syntax)) | — |
-| `-version` | Print the release identifier (e.g. `TotalRepeats 4.11.2`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
+| `-version` | Print the release identifier (e.g. `TotalRepeats 4.11.3`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
 
 `-vector` and `-contain` are mutually exclusive; if both are supplied, `-contain` takes precedence. The leading dash is optional and names are case-insensitive: `-kmer=19`, `kmer=19` and `--KMER=19` are equivalent.
 
@@ -1392,13 +1392,13 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 If you use TotalRepeats in your research, please cite the software release you used. The release identifier is printed by `-version` and written into the header of every annotation table, so the version behind any result can always be recovered from the output itself. Machine-readable metadata are in [`CITATION.cff`](CITATION.cff) and [`.zenodo.json`](.zenodo.json).
 
-> Kalendar, R. (2027). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.11.2) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
+> Kalendar, R. (2027). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.11.3) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
 
 ```bibtex
 @software{Kalendar_TotalRepeats_2027,
   author  = {Kalendar, Ruslan},
   title   = {{TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families}},
-  version = {4.11.2},
+  version = {4.11.3},
   year    = {2027},
   url     = {https://github.com/rkalendar/TotalRepeats},
   doi     = {10.5281/zenodo.23729460},
