@@ -15,6 +15,7 @@ final class RepeatDivergenceTest {
         byHand();
         knownAge();
         samples();
+        consensuses();
         figure();
     }
 
@@ -79,6 +80,35 @@ final class RepeatDivergenceTest {
         RepeatDivergence.Family one = family(0, false, c);
         TestRunner.ok("the same on one thread", one.mean() == all.mean() && one.median() == all.median()
                 && Arrays.equals(one.bins(), all.bins()));
+    }
+
+    /** The order in which the families are taken and the threads change nothing. */
+    private static void consensuses() {
+        StringBuilder g = new StringBuilder();
+        List<long[]> rows = new ArrayList<>(List.of(new long[]{0, 50}, new long[]{0, 50, 60, 50}));
+        int[] lengths = {90, 6000, 300, 0, 1500, 60_000, 700};      // none, and one longer than those with a consensus
+        for (int i = 0; i < lengths.length; i++) {
+            int n = lengths[i] == 0 ? 0 : i == 5 ? 2 : 3 + 4 * i;
+            long[] z = new long[2 * n];
+            String[] c = n == 0 ? new String[0] : copies(0.08, n, lengths[i]);
+            for (int j = 0; j < n; j++) {
+                z[2 * j] = g.length();
+                z[2 * j + 1] = j % 3 == 1 ? -c[j].length() : c[j].length();
+                g.append(j % 3 == 1 ? Dna.ComplementDNA(c[j]) : c[j]);
+            }
+            rows.add(z);
+        }
+        SeqStore store = new SeqStore(new String[]{g.toString()});
+        byte[][] all = new RepeatDivergence(store, 20, true).consensuses(rows);
+        RepeatDivergence one = new RepeatDivergence(store, 20, false);
+        byte[][] each = new byte[rows.size()][];
+        for (int i = 2; i < each.length; i++) {
+            each[i] = rows.get(i).length == 0 ? null : one.consensus(rows.get(i));
+        }
+        TestRunner.ok("every family has the consensus it has alone", Arrays.deepEquals(each, all));
+        TestRunner.ok("the same on one thread", Arrays.deepEquals(each, one.consensuses(rows)));
+        TestRunner.ok("the first two rows and an empty one have none", all[0] == null && all[1] == null && all[5] == null);
+        TestRunner.eq("no families, no consensuses", 2, one.consensuses(rows.subList(0, 2)).length);
     }
 
     private static void figure() {

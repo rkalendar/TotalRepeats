@@ -93,6 +93,24 @@ final class SharedRunsTest {
         TestRunner.eq("stopping early gives the same answer", 0, undecided);
         TestRunner.ok("the fixture has shared runs", covered > 150);
 
+        // A container with very many diagonals takes another way, k-mers first and then their places.
+        int other = 0, yes = 0;
+        for (int t = 0; t < 30; t++) {
+            String copied = dna(rnd, 200 + rnd.nextInt(1500));
+            String longer = dna(rnd, 90_000) + copied + dna(rnd, 90_000);
+            SharedRuns large = new SharedRuns(longer, K), small = new SharedRuns(longer.substring(89_000, 92_000), K);
+            String query = dna(rnd, rnd.nextInt(900)) + mutate(rnd, copied, 0.2 * rnd.nextDouble(), 0.01) + dna(rnd, rnd.nextInt(900));
+            for (SharedRuns r : new SharedRuns[]{large, small}) {
+                int want = r.covered(query);
+                for (int bases : new int[]{1, query.length() / 4, query.length() / 2, want - 1, want, want + 1, query.length()}) {
+                    other += r.covers(query, bases) == (want >= bases) ? 0 : 1;
+                    yes += want >= bases ? 1 : 0;
+                }
+            }
+        }
+        TestRunner.eq("long and short containers give the answers of the full count", 0, other);
+        TestRunner.ok("both answers occur: " + yes + " of 420", yes > 150 && yes < 350);
+
         // Regression: each query cleared a table as long as the container.
         SharedRuns satellite = new SharedRuns(mutate(rnd, unit.substring(0, 171).repeat(18000), 0.05, 0), K);
         String shortCopy = mutate(rnd, unit.substring(0, 171).repeat(2), 0.1, 0);

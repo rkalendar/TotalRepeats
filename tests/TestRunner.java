@@ -173,6 +173,8 @@ public final class TestRunner {
         guard("BrowserTracks", BrowserTracksTest::run);
         guard("RepeatDivergence", RepeatDivergenceTest::run);
         guard("FamilySearch", FamilySearchTest::run);
+        guard("UngappedExtensions", UngappedExtensionsTest::run);
+        guard("GappedExtensions", GappedExtensionsTest::run);
         guard("BlockSplitter", BlockSplitterTest::run);
         guard("FamilyBorders", FamilyBordersTest::run);
         guard("CLI", CliTest::run);
