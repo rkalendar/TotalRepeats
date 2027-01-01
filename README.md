@@ -18,7 +18,7 @@ TotalRepeats is *self-calibrated, alignment-free discovery and pangenome compari
 - **One tool for the whole task.** Short tandem repeat detection, *de novo* repeat discovery, soft-masking, clustering of copies into families, strand assignment, optional naming against a library, publication-ready figures, and — for several genomes — a complete pangenome analysis, all from a single run. There is no pipeline of third-party programs to install, configure or keep compatible.
 - **Nothing to install but Java.** A single JAR with no external dependencies, no database and no build step. The same file runs on Windows, Linux and macOS, on a laptop or an HPC node.
 - **No repeat library required.** Repeats are discovered from the sequence itself by k-mer frequency, so TotalRepeats finds the repeats that are actually in the genome — including those absent from every curated database — and works for any organism. A library (Repbase, Dfam/FamDB or your own FASTA) is optional: it names the families found and, with `-sensitive`, adds the copies of its elements.
-- **Alignment-free identification and clustering, and therefore fast.** By default, neither step performs any alignment: detection finds the k-mers that occur at least twice on the two strands, and families are built from the k-mers that the copies share and from their order. On a 4-core laptop a bacterial genome takes seconds and a repeat-rich 15 Mb eukaryotic chromosome about four seconds end to end (see [Measured runtimes](#measured-runtimes)). Multiple sequence alignment is a special case, used only once the families have been found: the optional [`-msa`](#-msa--family-alignments-and-consensus-sequences) step collects the copies of each family, aligns them and derives a consensus for further analysis.
+- **Alignment-free identification and clustering, and therefore fast.** By default, neither step performs any alignment: detection finds the k-mers that occur at least twice on the two strands, and families are built from the k-mers that the copies share and from their order. On a 4-core laptop a bacterial genome takes seconds and a repeat-rich 15 Mb eukaryotic chromosome about four seconds end to end, human chromosome 1 (249 Mb) twelve seconds (see [Measured runtimes](#measured-runtimes)). Multiple sequence alignment is a special case, used only once the families have been found: the optional [`-msa`](#-msa--family-alignments-and-consensus-sequences) step collects the copies of each family, aligns them and derives a consensus for further analysis.
 - **Self-calibrated thresholds.** A copy joins a family when what it shares with the family seed clears a chance level that is *computed for the two blocks* from their lengths, instead of a fixed sequence-identity cutoff. Checked against local alignment on seven real genomes, the alignment covers at least half of the member in 94–99 % of the seed–member pairs the default measure groups (see [Clustering measures](#clustering-measures)).
 - **Deterministic and reproducible.** Clustering runs on all CPU cores by default, and its output is byte-identical whatever the thread count. Pangenome rarefaction curves are computed exactly, not by random permutation. Every output file carries the release identifier that produced it.
 - **Pangenome scale.** The comparative modes address all input files with 64-bit coordinates over a virtual concatenation, so the combined input is limited by RAM, not by Java's 2.1 Gb single-sequence cap. The pangenome report gives core / soft-core / shell / cloud families, rarefaction with a Heaps' law openness estimate, Jaccard and Bray–Curtis genome distances with a UPGMA tree, presence patterns and copy-number variation.
@@ -96,7 +96,7 @@ In addition, the `-homology` mode inverts the search to report **unique (single-
 | 🔎 **Unique sequence** | `-homology` masks all homologous sequence within and between genomes and keeps what is single-copy; `-extunique` extracts those regions |
 | 📊 **Vector and raster visualization** | PNG and SVG repeat landscapes, annotated maps, and comparative views, with adjustable dimensions (`image=`, `imgx=`) |
 | ⚡ **Deterministic multithreading** | Clustering and annotation run on all cores by default (`-normal` forces one thread) and give **identical, reproducible** output on every run, whatever the thread count |
-| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (1143 checks) needs only a JDK |
+| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (1198 checks) needs only a JDK |
 | 🏷️ **Provenance** | The release identifier is printed by `-version`, at the start of every run and in the header of every annotation table |
 
 ---
@@ -210,7 +210,7 @@ The script compiles `src/` together with `tests/` and runs `TestRunner`, which p
 each check and exits non-zero if any fails, so it can gate a build or a CI job:
 
 ```
-PASSED  1143 checks in 21 s
+PASSED  1198 checks in 51 s
 ```
 
 | Suite | Checks | Covers |
@@ -221,17 +221,17 @@ PASSED  1143 checks in 21 s
 | `SeqStoreTest` | 28 | segment boundaries, global-to-local coordinates, substrings spanning segments |
 | `LongIntHashMapTest` | 36 | insertion, tombstones, growth, `retainAtLeast`, `mergeInto` |
 | `LongCountSetTest` | 33 | saturating counts, the bit-49 packing and its k ≤ 21 bound, pruning |
-| `RepeatedKmersTest` | 11 | the windows with repeated k-mers, as the masker marks them, against a plain count of both strands, in one pass and in several; the k-mers that two groups of sequences have in common; thousands of short and empty sequences; the STR scan across the borders of its stretches |
+| `RepeatedKmersTest` | 21 | the windows with repeated k-mers, as the masker marks them, against a plain count of both strands, in one pass and in several; the k-mers that two groups of sequences have in common; thousands of short and empty sequences; very frequent k-mers, and thousands whose hash begins alike; the STR scan against the words counted window by window |
 | `MaskResultTest` | 23 | block extraction, length filtering, STR exclusion, the stretches of `-extunique` and the N in them, letter-range boundaries |
-| `MaskWriterTest` | 3 | the mask files of the combined runs against a plain definition of the format, at lengths around a line and around the write buffer; the masks of short and long sequences with blocks that overlap |
-| `MaskingSequenceTest` | 14 | exact block ends, also at the end of a sequence, the effect of `gap=`, agreement with a plain count of both strands for k = 9–21, and blocks over the borders of the stretches in which they are built |
+| `MaskWriterTest` | 3 | the mask files of the combined runs against a plain definition of the format, at lengths around a line and around the pieces in which they are written; the masks of short and long sequences with blocks that overlap |
+| `MaskingSequenceTest` | 18 | exact block ends, also at the end of a sequence, the effect of `gap=`, agreement with a plain count of both strands for k = 9–21, blocks over the borders of the stretches in which they are built, and STRs that are found while the k-mers are counted |
 | `MaskingPairwiseAlignmentSequenceTest` | 22 | the `-amask` masker: exact block ends, inverted and diverged copies in full, extension to both sides, `gap=`, STR exclusion, gap counts, comparison between sequences |
-| `KmerIndexTest` | 27 | the k-mer index of `-contain` against plain set intersections, in both orientations, also with unevenly spread k-mers; distinct k-mers without sorting; blocks that leave the index, the parts of a block, counts above 16 bits, counting in stretches |
-| `SharedRunsTest` | 24 | the part of a copy that `-contain` finds in the order of the seed: exact, diverged, with insertions and deletions, partial, unrelated; agreement with the plain definition, also when the search stops early, on both strands of a part of a text; the parts of a block exclude nothing that is covered; speed on tandem arrays and with a long seed; short and long containers |
-| `SequencesClusteringTest` | 53 | the shared-k-mer screen of the chance floor, the candidate scan with early rejection and `-contain` through its index, each against its plain definition; `-contain` and the default on diverged copies in both orientations, on all threads and on one; more blocks than are counted at a time; the table of the families; clustering a part again after blocks were cut, against all of them anew; the vote on the names of the families |
+| `KmerIndexTest` | 58 | the k-mer index of `-contain` against plain set intersections, in both orientations, also with unevenly spread k-mers; distinct k-mers without sorting; blocks that leave the index again and again until none is left, the parts of a block, counts above 16 bits, counting in stretches and from any block on; the same lists when the memory is small |
+| `SharedRunsTest` | 29 | the part of a copy that `-contain` finds in the order of the seed: exact, diverged, with insertions and deletions, partial, unrelated; agreement with the plain definition, also when the search stops early, on both strands of a part of a text, and on tandem arrays in long seeds; the parts of a block exclude nothing that is covered; speed on tandem arrays and with a long seed; short and long containers |
+| `SequencesClusteringTest` | 54 | the shared-k-mer screen of the chance floor, the candidate scan with early rejection and `-contain` through its index, each against its plain definition; `-contain` and the default on diverged copies in both orientations, on all threads and on one; the order of the blocks; more blocks than are counted at a time; the table of the families; clustering a part again after blocks were cut, against all of them anew; the vote on the names of the families |
 | `PangenomeAnalysisTest` | 116 | the same report from both ways to compare genomes, trees thousands of levels deep, core / accessory / unique and tier classification, exact rarefaction checked against brute-force enumeration of genome subsets, Heaps' law on open and closed pangenomes, Jaccard / Bray–Curtis, UPGMA on a hand-solved matrix, presence patterns, copy-number statistics, record-to-file grouping, genomic fluidity and Chao2, bootstrap support against an exact probability and on tied trees, the fast distance, tree and number-formatting code against plain implementations |
-| `PngWriterTest` | 31 | figures read back pixel by pixel at every colour depth, the compressed data and its checksum, colours announced or not, recorded resolution, the first use of a font by several threads; blank strips that are not drawn |
-| `FileQueueTest` | 6 | the files of short records written while the run goes on: all of them, a failure reported, the figures complete |
+| `PngWriterTest` | 33 | figures read back pixel by pixel at every colour depth, the compressed data and its checksum, colours announced or not, recorded resolution, the first use of a font by several threads; blank strips that are not drawn; wide figures drawn in tiles, each as it is in the whole figure |
+| `FileQueueTest` | 8 | the files written while the run goes on: all of them, a failure reported as it was, the figures complete |
 | `FamilyAlignerTest` | 33 | optimal scores checked against brute-force Smith–Waterman, the choice among equal alignments, long gaps, the anchored route, rejection of unrelated sequence, stacking, consensus, coordinates on both strands; the parts of an anchored alignment calculated in full; a seed aligned to itself, told without a calculation and calculated |
 | `TandemUnitTest` | 44 | the unit of exact and diverged arrays, higher-order repeats, both strands; random sequences, elements with two terminal repeats and dispersed copies are no arrays |
 | `FamilyTableTest` | 9 | the family table against sums made by hand, library names, shares without gaps, the decimal point in every locale |
@@ -334,7 +334,7 @@ When working with large genomes, allocate additional heap memory using JVM flags
 | `-vector` | The default measure: the k-mers that blocks share and their order. Groups size-disparate homologous blocks (a short element within a longer one), diverged copies and reverse-complement copies. Builds a k-mer index costing ~4 bytes per distinct k-mer per block; above 2.1 billion k-mers the 4-mer composition is compared instead. See [Clustering measures](#clustering-measures) | Default measure |
 | `-contain` | The same measure and the same families, but by k-mers whatever their number, which is slow above 2.1 billion. No effect in `-homology`. See [Clustering measures](#clustering-measures) | Not selected |
 | `-help` | Show the usage guide and exit (aliases: `--help`, `-h`, `-?`, `/?`, `/h`, `/help`, and others — see [Basic Syntax](#basic-syntax)) | — |
-| `-version` | Print the release identifier (e.g. `TotalRepeats 4.11.3`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
+| `-version` | Print the release identifier (e.g. `TotalRepeats 4.11.4`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
 
 `-vector` and `-contain` are mutually exclusive; if both are supplied, `-contain` takes precedence. The leading dash is optional and names are case-insensitive: `-kmer=19`, `kmer=19` and `--KMER=19` are equivalent.
 
@@ -768,6 +768,17 @@ Release 4.11.3 gains on long chromosomes and with `-landscape`. These are comple
 | Human chromosome 22, `-landscape` | 51 Mb | 33 s | 18 s |
 | *Arabidopsis* chromosome 3, `-landscape` | 23 Mb | 9 s | 7 s |
 | *Nomada hirtipes* chromosome 10 | 15 Mb | 4.6 s | 3.9 s |
+
+Release 4.11.4 gains on all sequences. These are complete runs on the laptop of the first table (Intel Core i7-7700HQ; `-Xmx4g`; both releases in turn, JVM start-up included; median of five runs, of three for the last two rows); all files are the same with both releases, but for the version, the times in the reports and the corrected name in the PNG figure of chromosome 1:
+
+| Input | Sequence | 4.11.3 | 4.11.4 |
+|---|---|---|---|
+| *Bodo saltans* virus NG1 (`MF782455`) | 1.39 Mb | 1.4 s | 1.1 s |
+| *Puccinia triticina* chromosome 10A (`CM033301`) | 7.1 Mb | 2.7 s | 1.8 s |
+| *Arabidopsis* chromosome 3 | 23 Mb | 3.5 s | 2.4 s |
+| Human chromosome 22 | 51 Mb | 6.2 s | 3.9 s |
+| Human chromosome 1 | 249 Mb | 24 s | 12 s |
+| Human chromosomes 19, 20 and 22, `-joint` | 174 Mb | 18 s | 12 s |
 
 #### Choosing a measure
 
@@ -1252,6 +1263,14 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 ## Release notes
 
+**4.11.4** — Runs take about two thirds of the time, on human chromosome 1 half of it. All results are those of 4.11.3; the sequence name in the PNG figures of very long sequences is no longer cut off.
+
+- *Repeat detection.* The k-mers that are counted take half the memory and fit better in the processor cache, the STRs are looked for at the same time, and the masks are written while the run goes on.
+- *Clustering.* The k-mer index is built and searched by all threads in the order in which it stands in memory, a block that leaves it no longer moves the others, and long tandem arrays are compared about three times faster. The stage takes about half the time on human chromosome 1.
+- *Figures.* The PNG and the SVG figure are made at the same time, and the PNG is drawn in tiles that fit in the cache.
+- *Correction.* In the PNG figures of very long sequences, such as human chromosomes 1 and 9, releases 4.11.1 to 4.11.3 cut off the top of the sequence name. The repeats in these figures were drawn correctly.
+- *How this was measured.* Both releases ran in turn on one computer (see [Measured runtimes](#measured-runtimes)). All files of 34 runs in different modes, on human, *Arabidopsis*, *Puccinia* and virus sequences and on 1798 contigs, are the same with both releases, but for the version, the times in the reports and the corrected names.
+
 **4.11.3** — Long chromosomes and `-landscape` are faster. All results are those of 4.11.2.
 
 - *Repeat detection.* A k-mer is marked as repeated where it was counted and no longer looked up in a table, a FASTA file is read in less than half the time, and the blocks and the masks of long sequences are made by all threads. A complete default run on human chromosome 1 (249 Mb) takes 23 s instead of 34 s.
@@ -1407,13 +1426,13 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 If you use TotalRepeats in your research, please cite the software release you used. The release identifier is printed by `-version` and written into the header of every annotation table, so the version behind any result can always be recovered from the output itself. Machine-readable metadata are in [`CITATION.cff`](CITATION.cff) and [`.zenodo.json`](.zenodo.json).
 
-> Kalendar, R. (2027). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.11.3) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
+> Kalendar, R. (2027). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.11.4) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
 
 ```bibtex
 @software{Kalendar_TotalRepeats_2027,
   author  = {Kalendar, Ruslan},
   title   = {{TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families}},
-  version = {4.11.3},
+  version = {4.11.4},
   year    = {2027},
   url     = {https://github.com/rkalendar/TotalRepeats},
   doi     = {10.5281/zenodo.23729460},
