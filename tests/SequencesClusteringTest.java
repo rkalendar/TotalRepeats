@@ -23,6 +23,22 @@ final class SequencesClusteringTest {
         again();
         votes();
         familyRows();
+        longestFirst(rnd);
+    }
+
+    /** The blocks are clustered by length, and those of the same length as they stand in the list. */
+    private static void longestFirst(Random rnd) {
+        String text = dna(rnd, 60000);
+        long[] blocks = new long[800];
+        for (int i = 0; i < blocks.length; i += 2) {
+            blocks[i] = (i * 7919L) % 50000;                     // not in the order of the sequence
+            blocks[i + 1] = 30 + 10 * rnd.nextInt(12);
+        }
+        long[][] want = java.util.stream.IntStream.range(0, blocks.length / 2).mapToObj(i -> new long[]{blocks[2 * i], blocks[2 * i + 1]})
+                .sorted(java.util.Comparator.comparingLong(b -> -b[1])).toArray(long[][]::new);
+        long[][] got = new SequencesClustering(new SeqStore(new String[]{text}), null, blocks.clone(), true,
+                SequencesClustering.MODE_CONTAIN).getSequenceOffsets();
+        TestRunner.ok("longest blocks first, equal ones as they come", Arrays.deepEquals(want, got));
     }
 
     /** Which calibration windows hold a common k-mer. */

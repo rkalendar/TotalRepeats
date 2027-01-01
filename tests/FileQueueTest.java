@@ -17,6 +17,7 @@ final class FileQueueTest {
     static void run() throws Exception {
         TestRunner.suite("FileQueue");
         queue();
+        otherThreads();
         figures();
     }
 
@@ -58,6 +59,28 @@ final class FileQueueTest {
             thrown = e.getMessage();
         }
         TestRunner.eq("so is an error, which the run reports", "of a figure", thrown);
+    }
+
+    /** What another thread fails with reaches the run as it was, which tells the user what to do about it. */
+    private static void otherThreads() {
+        RuntimeException mine = new IllegalStateException("odd letter");
+        OutOfMemoryError memory = new OutOfMemoryError("heap");
+        String seen = "";
+        for (Throwable t : new Throwable[]{mine, memory}) {
+            try {
+                TotalRepeatsSearching.resultOf(java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                    if (t instanceof Error e) {
+                        throw e;
+                    }
+                    throw (RuntimeException) t;
+                }));
+            } catch (Throwable x) {
+                seen += (x == t) ? "same " : x + " ";
+            }
+        }
+        TestRunner.eq("what another thread fails with is thrown as it was", "same same ", seen);
+        TestRunner.eq("and its result is the result", "done",
+                TotalRepeatsSearching.resultOf(java.util.concurrent.CompletableFuture.supplyAsync(() -> "done")));
     }
 
     /** Figures of 500 families of which a record has a few: every block is there and nothing else. */

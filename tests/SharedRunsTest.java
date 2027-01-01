@@ -1,4 +1,8 @@
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Random;
+import java.util.Set;
 
 /** Which part of a sequence stands in a container in the same order. */
 final class SharedRunsTest {
@@ -74,6 +78,70 @@ final class SharedRunsTest {
         TestRunner.eq("no covered sequence is excluded by its parts", 0, excluded);
         TestRunner.ok("the parts exclude many others: " + spared, spared > 50);
 
+        // The fast test against the plain one, of groups of parts that are close enough to each other.
+        int other0 = 0;
+        for (int t = 0; t < 100000; t++) {
+            int positions = 1 + rnd.nextInt(t % 2 == 0 ? 400 : 6000), length = SharedRuns.partLength(positions);
+            int parts = rnd.nextInt(1 << 16) & (t % 3 == 0 ? rnd.nextInt(1 << 16) : -1), covered = 0, first = -1, last = -1;
+            for (int p = 0; p < 16; p++) {
+                if ((parts >>> p & 1) == 1) {
+                    if (first >= 0 && (p - last - 1) * length + 1 > SharedRuns.MAX_GAP) {
+                        covered += (last - first + 1) * length - 1 + K;
+                        first = -1;
+                    }
+                    first = (first < 0) ? p : first;
+                    last = p;
+                }
+            }
+            covered += (first < 0) ? 0 : (last - first + 1) * length - 1 + K;
+            for (int bases : new int[]{1, positions / 2, Math.max(1, covered), covered + 1}) {
+                other0 += SharedRuns.possible(parts, positions, K, bases) == (covered >= bases) ? 0 : 1;
+            }
+        }
+        TestRunner.eq("the bases that parts may cover", 0, other0);
+
+        // Only the parts with shared k-mers are read, on either strand, and the answer is the same.
+        // The second container has so many diagonals that it takes the other way.
+        int differing = 0, in = 0, out = 0, few = 0;
+        String[] texts = {unit, dna(rnd, 140000) + unit};
+        SharedRuns[] containers = {new SharedRuns(texts[0], K), new SharedRuns(texts[1], K)};
+        List<Set<String>> kmers = new ArrayList<>();
+        for (String text : texts) {
+            kmers.add(new HashSet<>());
+            for (int i = 0; i + K <= text.length(); i++) {
+                kmers.getLast().add(text.substring(i, i + K));
+            }
+        }
+        for (int t = 0; t < 3000; t++) {
+            int c = (t % 10 == 0) ? 1 : 0, from = rnd.nextInt(1500), length = K + rnd.nextInt(t % 5 == 0 ? 1500 : 300);
+            String piece = mutate(rnd, unit.substring(from, Math.min(2000, from + length)), 0.25 * rnd.nextDouble(), 0.01);
+            piece = (t % 2 == 0) ? piece : dna(rnd, rnd.nextInt(200)) + piece + dna(rnd, rnd.nextInt(200));
+            piece = (t % 7 == 0) ? piece.replace("ac", "an") : piece;
+            if (piece.length() < K) {
+                continue;
+            }
+            String text = dna(rnd, rnd.nextInt(90)) + piece + dna(rnd, rnd.nextInt(90)), turned = Dna.ComplementDNA(text);
+            int at = text.indexOf(piece), atTurned = text.length() - at - piece.length(), positions = piece.length() - K + 1;
+            int parts = 0, partsTurned = 0;                      // of the piece, and of its reverse complement as it stands
+            for (int i = 0; i < positions; i++) {
+                if (kmers.get(c).contains(piece.substring(i, i + K))) {
+                    parts |= 1 << i / SharedRuns.partLength(positions);
+                    partsTurned |= 1 << (positions - 1 - i) / SharedRuns.partLength(positions);
+                }
+            }
+            int whole = containers[c].covered(piece);
+            few += (whole > 0 && Integer.bitCount(parts) < 12) ? 1 : 0;
+            for (int bases : new int[]{1, (piece.length() + 1) / 2, Math.max(1, whole), whole + 1}) {
+                boolean want = whole >= bases;
+                in += want ? 1 : 0;
+                out += want ? 0 : 1;
+                differing += containers[c].covers(text, at, piece.length(), false, parts, bases) == want ? 0 : 1;
+                differing += containers[c].covers(turned, atTurned, piece.length(), true, partsTurned, bases) == want ? 0 : 1;
+            }
+        }
+        TestRunner.eq("reading only the parts with shared k-mers gives the same answer", 0, differing);
+        TestRunner.ok("the fixture has both answers, and sequences with few such parts: " + in + ", " + out + ", " + few, in > 2000 && out > 2000 && few > 500);
+
         // Against the plain definition, on random, diverged and tandem text, one instance after another.
         int differ = 0, covered = 0, undecided = 0;
         for (int t = 0; t < 300; t++) {
@@ -110,6 +178,38 @@ final class SharedRunsTest {
         }
         TestRunner.eq("long and short containers give the answers of the full count", 0, other);
         TestRunner.ok("both answers occur: " + yes + " of 420", yes > 150 && yes < 350);
+
+        // Tandem arrays in a container with very many diagonals: a few places of each k-mer are looked at first.
+        // For every third query they are in scattered pieces, and only the later ones in a whole copy.
+        int wrongly = 0, inArrays = 0, later = 0;
+        for (int t = 0; t < 60; t++) {
+            int period = 20 + rnd.nextInt(300);
+            String one = dna(rnd, period), two = mutate(rnd, one, 0.12, 0.01);
+            StringBuilder array = new StringBuilder(mutate(rnd, one.repeat(4000 / period + 20), 0.02, 0.001));
+            String query = mutate(rnd, (t % 3 == 1 ? two : one).repeat(1 + 1500 / period), 0.2 * rnd.nextDouble(), 0.005);
+            if (t % 3 == 2) {
+                String whole0 = dna(rnd, 600);
+                array.setLength(0);
+                for (int copy = 0; copy < 12; copy++) {
+                    for (int from = rnd.nextInt(3); from + 14 <= 600; from += 1 + rnd.nextInt(3)) {
+                        array.append(whole0, from, from + 14).append(dna(rnd, 3));
+                    }
+                }
+                array.append(whole0);
+                query = whole0;
+            } else {
+                array.append(mutate(rnd, two.repeat(4000 / period + 20), 0.02, 0.001));
+            }
+            SharedRuns large = new SharedRuns(array + dna(rnd, 140_000), K);
+            int want = large.covered(query);
+            later += (t % 3 == 2 && want == 600) ? 1 : 0;
+            for (int bases : new int[]{1, query.length() / 2, want - 1, want, want + 1, query.length()}) {
+                wrongly += large.covers(query, bases) == (want >= bases) ? 0 : 1;
+                inArrays += want >= bases ? 1 : 0;
+            }
+        }
+        TestRunner.eq("tandem arrays in long containers give the answers of the full count", 0, wrongly);
+        TestRunner.ok("both answers occur: " + inArrays + " of 360, and copies behind scattered pieces: " + later, inArrays > 150 && inArrays < 340 && later == 20);
 
         // Regression: each query cleared a table as long as the container.
         SharedRuns satellite = new SharedRuns(mutate(rnd, unit.substring(0, 171).repeat(18000), 0.05, 0), K);

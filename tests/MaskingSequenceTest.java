@@ -47,6 +47,15 @@ final class MaskingSequenceTest {
                 new MaskingSequence(new int[]{0, 0, 0}).maskCombined(genomes, no, K, MIN, 2 * K));
         againstBothStrands(rnd);
         borders(rnd, a, b);
+        int[] asked = {0};
+        int[] late = new MaskingSequence().mask(s, () -> {
+            asked[0]++;
+            return new int[]{330, 20};
+        }, K, 20, 0);
+        TestRunner.eq("STRs that are given late", new int[]{301, 29, 350, 51, 703, 100}, late);
+        TestRunner.eq("are asked for once", 1, asked[0]);
+        TestRunner.eq("and by the other masker, too", new MaskingPairwiseAlignmentSequence().mask(s, new int[]{330, 20}, K, 20, 0),
+                new MaskingPairwiseAlignmentSequence().mask(s, () -> new int[]{330, 20}, K, 20, 0));
     }
 
     /** Blocks are built in stretches of 2^17 bases; nothing may change where two of them meet. */
@@ -109,6 +118,23 @@ final class MaskingSequenceTest {
             }
         }
         TestRunner.eq("same blocks as counting both strands, k = 9..21", "", bad.toString());
+        bad.setLength(0);
+        for (int t = 0; t < 60; t++) {                            // the bases are taken 64 at a time: STRs that end anywhere in them
+            int[] any = new int[2 * (1 + rnd.nextInt(30))];
+            ssr = new byte[s.length()];
+            int n = 0;
+            for (int at = rnd.nextInt(70); n < any.length; n += 2) {
+                any[n] = at;
+                any[n + 1] = (rnd.nextInt(3) == 0) ? 64 - at % 64 + 64 * rnd.nextInt(3) + rnd.nextInt(3) : 1 + rnd.nextInt(90);
+                if (at + any[n + 1] > ssr.length) {
+                    break;
+                }
+                java.util.Arrays.fill(ssr, at, at + any[n + 1], (byte) 1);
+                at += any[n + 1] + rnd.nextInt(100);
+            }
+            bad.append(java.util.Arrays.equals(slowMask(s, ssr, 11, 12, 3), new MaskingSequence().mask(s, java.util.Arrays.copyOf(any, n), 11, 12, 3)) ? "" : t + " ");
+        }
+        TestRunner.eq("the same with any STRs", "", bad.toString());
         TestRunner.eq("a sequence shorter than k has no blocks", 0, mask("acgt", 0).length);
     }
 
