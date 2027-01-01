@@ -37,9 +37,9 @@ final class FamilySearch {
     private static final int TRANSVERSION = -7;
     private static final int UNKNOWN = -3;
     private static final int BARRIER = -10_000;    // between two consensuses
-    private static final int GAP_FIRST = 17;
-    private static final int GAP_NEXT = 4;
-    private static final int[][] SCORE = scores();
+    static final int GAP_FIRST = 17;
+    static final int GAP_NEXT = 4;
+    static final int[][] SCORE = scores();
     /** Pairs that are scored at once, and what they do to a score, see {@link #runs}. */
     private static final int RUN = 6;
     private static final int[] RUNS = runs();
@@ -54,21 +54,26 @@ final class FamilySearch {
     private static final int MIN_FREQUENT = 100;
     private static final int DIAGONALS = 1 << 20;
     private static final int SLOTS = 1 << 14;
-    private static final int RANGES = 8;           // of seeds, for the threads that make the index
-    private static final int RANGE_SHIFT = 2 * SEED.length - 3;
+    private static final int RANGE_BITS = 6;
+    private static final int RANGES = 1 << RANGE_BITS;        // of seeds, for the threads that make the index
+    private static final int RANGE_SHIFT = 2 * SEED.length - RANGE_BITS;
+    private static final int BLOCK = 1 << 18;      // places of the library that are sorted together
+    private static final int BLOCKS = 16;          // blocks at a time
 
-    private static final int UNGAPPED_DROP = 35;
+    static final int UNGAPPED_DROP = 35;
     private static final int UNGAPPED_SCORE = 85;
-    private static final int GAPPED_DROP = 80;
+    static final int GAPPED_DROP = 80;
     private static final int CHUNK = 1 << 19;
+    static final int RECENT = 256;                 // alignments in which a seed is not extended again
+    private static final int GAPPED = 4096;        // seeds that are extended with gaps together
     private static final int BATCH = 128;
     private static final int MAX_AT_ONCE = 4;      // seeds extended together, per place of a batch
+    private static final int DENSE = 256;          // so many seeds are faster extended side by side
     /** Longer copies make a better consensus, so the search is repeated while it adds this share of the repeats. */
     private static final double WORTHWHILE = 0.05;
     private static final int MAX_ROUNDS = 3;
     /** Bound on the length of all consensuses, both strands. */
     private static final int MAX_LIBRARY = 1 << 30;
-    private static final int NEG = Integer.MIN_VALUE / 2;
 
     /** Share of a consensus that an element of the library must cover to belong to the family. */
     private static final double SAME_ELEMENT = 0.5;
@@ -81,7 +86,7 @@ final class FamilySearch {
     private final boolean parallel;
 
     // the consensuses one after another, each forward and reversed, with a barrier around each
-    private byte[] lib;
+    byte[] lib;
     private long[] libBases;        // the same, see pack and unknown
     private long[] libUnknown;
     private long[] libGaps;
@@ -89,8 +94,12 @@ final class FamilySearch {
     private int[] family;           // row of entry e
     private boolean[] reversed;     // whether it is the reverse complement
     private int[] entryOf;          // entry of a place of lib, by blocks of 64
-    private int[] first;            // seed -> its places in 'places'
-    private int[] places;
+    int[] first;            // seed -> its places in 'places'
+    int[] places;
+
+    // for the tests
+    int dense = DENSE;
+    List<String> collected;
     private int frequent;
 
     private int addedBlocks;
@@ -398,9 +407,13 @@ final class FamilySearch {
             }
         }
         from[e] = at;
-        libBases = pack(lib);
-        libUnknown = unknown(lib);
-        libGaps = gaps(lib);
+        forEach(3, i -> {
+            switch (i) {
+                case 0 -> libBases = pack(lib);
+                case 1 -> libUnknown = unknown(lib);
+                default -> libGaps = gaps(lib);
+            }
+        });
         e = 0;
         for (int i = 0; i < entryOf.length; i++) {
             while (e + 1 < entries && from[e + 1] <= (i << 6)) {
@@ -409,31 +422,65 @@ final class FamilySearch {
             entryOf[i] = e;
         }
 
-        // each thread counts and places the seeds of one range, so none touches what is another's
         first = new int[(1 << 2 * SEED.length) + 1];
-        forEach(RANGES, r -> {
-            for (int p = 0; p + SPAN <= lib.length; p++) {
-                final int s = seed(p);
-                if (s >= 0 && s >>> RANGE_SHIFT == r) {
-                    first[s + 1]++;
-                }
-            }
-        });
+        places = null;
+        seeds(null);
         for (int s = 0; s + 1 < first.length; s++) {
             first[s + 1] += first[s];
         }
         places = new int[first[first.length - 1]];
         frequent = (int) Math.max(MIN_FREQUENT, 8L * places.length / (first.length - 1));
-        forEach(RANGES, r -> {
-            final int from = r << RANGE_SHIFT;
-            final int[] next = Arrays.copyOfRange(first, from, from + (1 << RANGE_SHIFT));
-            for (int p = 0; p + SPAN <= lib.length; p++) {
-                final int s = seed(p);
-                if (s >= 0 && s >>> RANGE_SHIFT == r) {
-                    places[next[s - from]++] = p;
+        seeds(first.clone());
+    }
+
+    /**
+     * Counts the seeds of the library in {@code first}, or puts their places where {@code next} says.
+     * The threads first sort the seeds of some blocks by ranges; then each takes the ranges one by one,
+     * so none touches what is another's, and the places of a seed stay in their order.
+     */
+    private void seeds(int[] next) {
+        final int all = Math.max(0, lib.length - SPAN + 1);
+        final int blocks = (all + BLOCK - 1) / BLOCK;
+        final long[][] sorted = new long[Math.min(blocks, BLOCKS)][Math.min(all, BLOCK)];       // seed << 32 | place
+        final int[][] ends = new int[sorted.length][];
+        for (int b = 0; b < blocks; b += BLOCKS) {
+            final int begin = b;
+            final int n = Math.min(BLOCKS, blocks - b);
+            forEach(n, i -> ends[i] = sort((begin + i) * BLOCK, (int) Math.min(all, (begin + i + 1L) * BLOCK), sorted[i]));
+            forEach(RANGES, r -> {
+                for (int i = 0; i < n; i++) {
+                    final long[] z = sorted[i];
+                    for (int j = (r == 0) ? 0 : ends[i][r - 1]; j < ends[i][r]; j++) {
+                        final int s = (int) (z[j] >> 32);
+                        if (next == null) {
+                            first[s + 1]++;
+                        } else {
+                            places[next[s]++] = (int) z[j];
+                        }
+                    }
                 }
+            });
+        }
+    }
+
+    /** Sorts the seeds of the places a to b - 1 by ranges, each in the order of the places. Returns the ends of the ranges. */
+    private int[] sort(int a, int b, long[] sorted) {
+        final int[] s = new int[b - a];
+        final int[] n = new int[RANGES + 1];
+        for (int p = a; p < b; p++) {
+            s[p - a] = seed(p);
+            n[(s[p - a] >> RANGE_SHIFT) + 1]++;                // the unknown ones are counted at 0
+        }
+        n[0] = 0;
+        for (int r = 1; r < RANGES; r++) {
+            n[r] += n[r - 1];
+        }
+        for (int p = a; p < b; p++) {
+            if (s[p - a] >= 0) {
+                sorted[n[s[p - a] >> RANGE_SHIFT]++] = (long) s[p - a] << 32 | p;
             }
-        });
+        }
+        return n;
     }
 
     private void forEach(int n, IntConsumer step) {
@@ -452,7 +499,7 @@ final class FamilySearch {
     }
 
     /** The bases at the places of a seed, the first lowest; -1 if one is unknown. */
-    private static int seed(byte[] b, int p) {
+    static int seed(byte[] b, int p) {
         int s = 0;
         for (int k = 0; k < SEED.length; k++) {
             final int c = b[p + SEED[k]];
@@ -671,15 +718,13 @@ final class FamilySearch {
         private final long base;
         private final List<Hit> hits = new ArrayList<>();
         private final Diagonals done;
-        private int[] h = new int[1024];
-        private int[] del = new int[1024];
-        private byte[] ahead = new byte[1024];          // the bases of lib in the direction of the alignment, from 1
-        private int endText;
-        private int endLib;
+        private UngappedExtensions ungapped;
+        private GappedExtensions gapped;
 
         // the last alignments, each {text from, text to, lib from, lib to}
-        private final int[] recent = new int[4 * 256];
+        private final int[] recent = new int[4 * RECENT];
         private int recentAt;
+        private final boolean[] alone = new boolean[BATCH * MAX_AT_ONCE];
         private long fetched;              // only so that the reading ahead is not left out
 
         Extender(Segment s) {
@@ -698,7 +743,8 @@ final class FamilySearch {
         /**
          * Looks up the seeds of {@link #BATCH} places at a time, step by step: each step reads places
          * of memory that are far apart but do not depend on each other, so the processor fetches
-         * them together. The seeds are then extended in their order.
+         * them together. The seeds are then extended in their order,
+         * those worth it also with gaps, see {@link #gapped}.
          */
         List<Hit> run(int chunk) {
             final int begin = chunk * CHUNK;
@@ -745,6 +791,7 @@ final class FamilySearch {
                 }
                 extend(ps, qs, m);
             }
+            gapped();
             return hits;
         }
 
@@ -754,8 +801,56 @@ final class FamilySearch {
                 x ^= libBases[qs[i] >> 5];
             }
             fetched = x;
+            if (m >= dense) {
+                sideBySide(ps, qs, m);
+                return;
+            }
             for (int i = 0; i < m; i++) {
                 extend(ps[i], qs[i]);
+            }
+        }
+
+        /** The same as {@link #extend(int, int)} for one seed after the other. */
+        private void sideBySide(int[] ps, int[] qs, int m) {
+            if (ungapped == null) {
+                ungapped = new UngappedExtensions(ps.length);
+            }
+            final boolean[] alone = this.alone;
+            for (int i = 0; i < m; i++) {
+                final int p = ps[i];
+                final int q = qs[i];
+                alone[i] = p < 32 || q < 32 || p + 32 > text.length || q + 32 > lib.length
+                        || anyUnknown(unknown, p) || anyUnknown(unknown, p - 32)
+                        || anyUnknown(libUnknown, q) || anyUnknown(libUnknown, q - 32);
+                if (alone[i]) {
+                    ungapped.set(i, 0, 0);
+                } else {
+                    ungapped.set(i, word(bases, p) ^ word(libBases, q), word(bases, p - 32) ^ word(libBases, q - 32));
+                }
+            }
+            ungapped.calculate(m);
+            for (int i = 0; i < m; i++) {
+                final int p = ps[i];
+                final int q = qs[i];
+                if (alone[i]) {
+                    extend(p, q);
+                    continue;
+                }
+                if (done.covers(p - q, p)) {
+                    continue;
+                }
+                int best = ungapped.best(i);
+                int bestAt = ungapped.bestAt(i);
+                if (ungapped.isOpenRight(i)) {
+                    final long side = right(p, q, UngappedExtensions.RIGHT, ungapped.score(i), best, bestAt);
+                    best = (int) (side >> 32);
+                    bestAt = (int) side;
+                }
+                done.set(p - q, p + Math.max(bestAt, 1), p);
+                final int total = best + ungapped.gain(i);
+                if (total >= UNGAPPED_SCORE || ungapped.isOpenLeft(i) && left(p, q, best) >= UNGAPPED_SCORE) {
+                    collect(p, q, bestAt);
+                }
             }
         }
 
@@ -764,10 +859,11 @@ final class FamilySearch {
          * is returned with the number of its pairs in the lower half.
          */
         private long right(int p, int q) {
-            int score = 0;
-            int best = 0;
-            int bestAt = 0;
-            int i = 0;
+            return right(p, q, 0, 0, 0, 0);
+        }
+
+        /** Goes on after i pairs with this score, where the best one so far is reached after bestAt pairs. */
+        private long right(int p, int q, int i, int score, int best, int bestAt) {
             for (int n = 32; n == 32 && p + i + 32 <= text.length && q + i + 32 <= lib.length; ) {
                 if (anyUnknown(unknown, p + i) || anyUnknown(libUnknown, q + i)) {
                     n = Integer.numberOfTrailingZeros(gaps(gaps, p + i) | gaps(libGaps, q + i));
@@ -856,32 +952,58 @@ final class FamilySearch {
             final int bestAt = (int) side;
             final int left = left(p, q, (int) (side >> 32));
             done.set(p - q, p + Math.max(bestAt, 1), p);
-            if (left < UNGAPPED_SCORE) {
+            if (left >= UNGAPPED_SCORE) {
+                collect(p, q, bestAt);
+            }
+        }
+
+        /** Takes a seed that is worth an extension with gaps; to the right it is extended by bestAt pairs. */
+        private void collect(int p, int q, int bestAt) {
+            if (collected != null) {
+                collected.add((base + p) + " " + q + " " + bestAt);
+            }
+            if (gapped == null) {
+                gapped = new GappedExtensions(text, lib, from, GAPPED);
+            }
+            if (!gapped.add(p, q, Math.min(SPAN / 2, bestAt), entry(q))) {
+                gapped();
+            }
+        }
+
+        /** Extends with gaps the seeds that are collected, and takes them in their order: one that lies in a recent alignment is left out. */
+        private void gapped() {
+            if (gapped == null) {
                 return;
             }
-            for (int r = 0; r < recent.length; r += 4) {
-                if (p >= recent[r] && p < recent[r + 1] && q >= recent[r + 2] && q < recent[r + 3]) {
-                    return;
+            gapped.calculate();
+            for (int i = 0; i < gapped.size(); i++) {
+                if (isRecent(gapped.seedText(i), gapped.seedLib(i))) {
+                    continue;
+                }
+                gapped.need(i);
+                final int t0 = gapped.textFrom(i);
+                final int t1 = gapped.textTo(i);
+                recent[recentAt] = t0;
+                recent[recentAt + 1] = t1;
+                recent[recentAt + 2] = gapped.libFrom(i);
+                recent[recentAt + 3] = gapped.libTo(i);
+                recentAt = (recentAt + 4) % recent.length;
+                final int total = gapped.score(i);
+                if (total >= minScore && total - simplicity(t0, t1) >= minScore) {
+                    final int e = gapped.entry(i);
+                    hits.add(new Hit(base + t0, base + t1, family[e], reversed[e], total));
                 }
             }
-            final int e = entry(q);
-            final int lo = from[e];
-            final int hi = from[e + 1] - 1;
-            final int mid = Math.min(SPAN / 2, bestAt);
-            final int right = gapped(p + mid, q + mid, hi - q - mid, 1);
-            final int t1 = p + mid + endText;
-            final int l1 = q + mid + endLib;
-            final int total = right + gapped(p + mid - 1, q + mid - 1, q + mid - lo, -1);
-            final int t0 = p + mid - endText;
-            final int l0 = q + mid - endLib;
-            recent[recentAt] = t0;
-            recent[recentAt + 1] = t1;
-            recent[recentAt + 2] = l0;
-            recent[recentAt + 3] = l1;
-            recentAt = (recentAt + 4) % recent.length;
-            if (total >= minScore && total - simplicity(t0, t1) >= minScore) {
-                hits.add(new Hit(base + t0, base + t1, family[e], reversed[e], total));
+            gapped.clear();
+        }
+
+        private boolean isRecent(int p, int q) {
+            for (int r = 0; r < recent.length; r += 4) {
+                if (p >= recent[r] && p < recent[r + 1] && q >= recent[r + 2] && q < recent[r + 3]) {
+                    return true;
+                }
             }
+            return false;
         }
 
         /**
@@ -906,97 +1028,6 @@ final class FamilySearch {
                 }
             }
             return Math.max(0, nats - 7.5) / lambda;          // (16 - 1) / 2 are expected
-        }
-
-        /**
-         * Extends an alignment from text[p] and lib[q] in the direction {@code dir}, over at most
-         * {@code width} bases of lib, until the score falls GAPPED_DROP below the best. Returns the
-         * best score and leaves the numbers of bases it takes in endText and endLib.
-         */
-        private int gapped(int p, int q, int width, int dir) {
-            if (h.length < width + 2) {
-                h = new int[width + 1024];
-                del = new int[width + 1024];
-                ahead = new byte[width + 1024];
-            }
-            int endText = 0;
-            int endLib = 0;
-            int best = 0;
-            final int[] h = this.h;
-            final int[] del = this.del;
-            final byte[] ahead = this.ahead;
-            h[0] = 0;
-            del[0] = NEG;
-            int lo = 0;
-            int hi = 1;                            // cells lo .. hi - 1 are alive
-            while (hi <= width && -GAP_FIRST - (hi - 1) * GAP_NEXT >= -GAPPED_DROP) {
-                h[hi] = -GAP_FIRST - (hi - 1) * GAP_NEXT;
-                del[hi++] = NEG;
-            }
-            int copied = 0;                        // bases of lib that are in 'ahead'
-            final int rows = (dir > 0) ? text.length - p : p + 1;
-            for (int i = 1; i <= rows && lo < hi; i++) {
-                while (copied < hi) {
-                    copied++;
-                    ahead[copied] = lib[q + dir * (copied - 1)];         // at 'width' + 1 it is a barrier
-                }
-                final int[] s = SCORE[text[p + dir * (i - 1)]];
-                int limit = best - GAPPED_DROP;
-                int diag = NEG;                    // the cell before 'lo' is not alive
-                int ins = NEG;
-                int j = lo;
-                if (j == 0) {                      // no base of lib before the first cell
-                    final int v = Math.max(h[0] - GAP_FIRST, del[0] - GAP_NEXT);
-                    diag = h[0];
-                    del[0] = v;
-                    h[0] = (v < limit) ? NEG : v;
-                    ins = v - GAP_FIRST;
-                    j = 1;
-                }
-                for (; j < hi; j++) {
-                    final int up = h[j];
-                    final int v = Math.max(up - GAP_FIRST, del[j] - GAP_NEXT);
-                    final int y = Math.max(v, diag + s[ahead[j] & 7]);
-                    final int x = Math.max(y, ins);
-                    diag = up;
-                    del[j] = v;
-                    h[j] = (x < limit) ? NEG : x;
-                    ins = Math.max(ins - GAP_NEXT, y - GAP_FIRST);       // where x is ins, going on is better than a new gap
-                    if (x > best) {
-                        best = x;
-                        limit = x - GAPPED_DROP;
-                        endText = i;
-                        endLib = j;
-                    }
-                }
-                for (; j <= width && Math.max(diag, ins) >= limit; j++) {      // beyond the last row
-                    if (copied < j) {
-                        copied = j;
-                        ahead[j] = lib[q + dir * (j - 1)];
-                    }
-                    final int x = Math.max(ins, diag + s[ahead[j] & 7]);
-                    diag = NEG;
-                    del[j] = NEG;
-                    h[j] = (x < limit) ? NEG : x;
-                    ins = Math.max(ins - GAP_NEXT, x - GAP_FIRST);
-                    if (x > best) {
-                        best = x;
-                        limit = x - GAPPED_DROP;
-                        endText = i;
-                        endLib = j;
-                    }
-                }
-                hi = j;
-                while (hi > lo && h[hi - 1] == NEG) {
-                    hi--;
-                }
-                while (lo < hi && h[lo] == NEG) {
-                    lo++;
-                }
-            }
-            this.endText = endText;
-            this.endLib = endLib;
-            return best;
         }
     }
 

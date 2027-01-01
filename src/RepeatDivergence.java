@@ -1,6 +1,8 @@
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.IntConsumer;
 import java.util.stream.IntStream;
 
 /**
@@ -78,11 +80,22 @@ final class RepeatDivergence {
     /** The consensus of every family of {@code clusters}, by row; null for a row without blocks and for STR and UCRP. */
     byte[][] consensuses(List<long[]> clusters) {
         final byte[][] done = new byte[clusters.size()][];
-        final IntStream small = IntStream.range(FIRST_FAMILY, done.length).filter(c -> !isLarge(clusters.get(c)));
-        final IntStream large = IntStream.range(FIRST_FAMILY, done.length).filter(c -> isLarge(clusters.get(c)));
-        (parallel ? small.parallel() : small).filter(c -> clusters.get(c).length > 1).forEach(c -> done[c] = consensus(clusters.get(c)));
-        large.forEach(c -> done[c] = consensus(clusters.get(c)));
+        // the largest first: at the end, the threads without a family help with the copies of the others
+        final int[] order = IntStream.range(FIRST_FAMILY, done.length).filter(c -> clusters.get(c).length > 1).boxed()
+                .sorted(Comparator.comparingLong(c -> -work(clusters.get(c)))).mapToInt(c -> c).toArray();
+        final IntConsumer step = i -> done[order[i]] = consensus(clusters.get(order[i]));
+        if (parallel) {
+            SequencesClustering.forEachInTurn(order.length, step);
+        } else {
+            IntStream.range(0, order.length).forEach(step);
+        }
         return done;
+    }
+
+    /** What the consensus of a family costs, about; that of a seed taken as it is costs nothing. */
+    private long work(long[] z) {
+        final long seedLen = Math.abs(z[1]);
+        return (seedLen > MAX_CONSENSUS) ? 0 : seedLen * copiesToAlign(z.length / 2, seedLen);
     }
 
     /** The families of {@code clusters}, the rows of the annotation table, by ClusterID. */

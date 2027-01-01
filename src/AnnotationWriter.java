@@ -97,7 +97,7 @@ final class AnnotationWriter {
 
         try (FileWriter fileWriter = new FileWriter(reportfile); BufferedWriter bufferedWriter = new BufferedWriter(fileWriter)) {
             StringBuilder sr = new StringBuilder();
-            sr.append("#TotalRepeats " + TotalRepeats.VERSION + " (2024-2026) by Ruslan Kalendar (ruslan.kalendar@helsinki.fi) https://github.com/rkalendar/TotalRepeats\n");
+            sr.append("#TotalRepeats " + TotalRepeats.VERSION + " (2024-2027) by Ruslan Kalendar (ruslan.kalendar@helsinki.fi) https://github.com/rkalendar/TotalRepeats\n");
             sr.append("#kmer=").append(kmerln).append("\n").append("#Minimal repeat block size=").append(minlenseq).append("\n");
             sr.append("#Sequence length (bp)=").append(l).append("\n");
             sr.append("#Sequence coverage by repeats=").append(String.format(Locale.ROOT, "%.2f", repeatslen)).append("%\n");
@@ -211,7 +211,7 @@ final class AnnotationWriter {
         try (FileWriter fileWriter = new FileWriter(reportfile); BufferedWriter bufferedWriter = new BufferedWriter(fileWriter)) {
             System.out.println("Saving report file: " + reportfile);
             StringBuilder sr = new StringBuilder();
-            sr.append("#TotalRepeats " + TotalRepeats.VERSION + " (2024-2026) by Ruslan Kalendar (ruslan.kalendar@helsinki.fi) https://github.com/rkalendar/TotalRepeats\n");
+            sr.append("#TotalRepeats " + TotalRepeats.VERSION + " (2024-2027) by Ruslan Kalendar (ruslan.kalendar@helsinki.fi) https://github.com/rkalendar/TotalRepeats\n");
             sr.append("#kmer=").append(kmerln).append("\n").append("#Minimal repeat block size=").append(minlenseq).append("\n");
             sr.append("#Sequence length (bp)=").append(l).append("\n");
             sr.append("#Sequence coverage by repeats=").append(String.format(Locale.ROOT, "%.2f", repeatslen)).append("%\n");

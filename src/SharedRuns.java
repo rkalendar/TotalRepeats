@@ -18,6 +18,8 @@ final class SharedRuns {
     static final int MAX_GAP = 100;
     /** A k-mer is compared with at most this many of its places in the container. */
     private static final int MAX_PLACES = 64;
+    /** Up to so many diagonals, k-mers are put on them as they are found; the table then still fits a processor cache. */
+    private static final int MAX_AT_ONCE = 1 << 17;
     /** Letters of a query that are read at a time. */
     private static final int STRETCH = 64;
 
@@ -148,9 +150,10 @@ final class SharedRuns {
     }
 
     /**
-     * Most queries share a few k-mers with the container and fail, so the k-mers are looked up
-     * first, without their places: when they stand too far apart to cover {@code enough} bases
-     * even if they all were on one diagonal, the places need not be compared.
+     * Most queries share a few k-mers with the container and fail. They are left as soon as the
+     * rest of the query is too short, or the k-mers stand too far apart to cover {@code enough}
+     * bases even if they all were on one diagonal. For a container with very many diagonals the
+     * k-mers are first looked up without their places, which are compared only after that test.
      *
      * @param decide stop once {@code enough} bases are covered, or can no longer be. The bases
      *               returned then are at least, or fewer than, {@code enough} as well.
@@ -170,6 +173,12 @@ final class SharedRuns {
         int[] at = scratch.at, number = scratch.number;          // the k-mers that the container has
         int hits = 0;
         long places = 0;
+        final int diagonals = this.length + positions;
+        final boolean atOnce = decide && diagonals <= MAX_AT_ONCE;
+        final Cover cover = scratch.cover;
+        if (atOnce) {
+            cover.start(scratch.direct.of(diagonals, false), positions);
+        }
         int first = -1, last = -1;                               // of the hits that stand close enough for one run
         int closed = 0;                                          // bases of the earlier groups of such hits
         long code = 0;
@@ -181,6 +190,9 @@ final class SharedRuns {
                         : closed + span(first, last) + length - i0;
                 if (most < enough) {
                     return 0;
+                }
+                if (atOnce && Cover.isDecided(cover.covered, i0, length, enough, k)) {
+                    return cover.covered;
                 }
             }
             final byte[] letters = scratch.letters;
@@ -221,6 +233,13 @@ final class SharedRuns {
                 number[hits++] = m;
                 places += from[m + 1] - from[m];
             }
+            if (atOnce) {
+                cover.add(this, at, number, hits, length, enough, true);
+                hits = 0;
+            }
+        }
+        if (atOnce) {
+            return cover.covered;
         }
         if (closed + span(first, last) < enough) {
             return 0;
@@ -236,47 +255,84 @@ final class SharedRuns {
     /** The bases in shared runs, from the k-mers in {@code scratch} and their places. */
     private int onDiagonals(Scratch scratch, int hits, long places, int positions, int length, int enough, boolean decide) {
         final int[] at = scratch.at, number = scratch.number;
-        final int reach = MAX_GAP + k / 2;                       // a stretch starts at most this far back
-        final Diagonals diagonals = scratch.diagonals(places, this.length + positions);
-        final int[] runs = diagonals.runs;
-        final int zero = diagonals.advance(positions + MAX_GAP + 1);
-        int[] start = new int[16], end = new int[16];            // the covered stretches, apart from each other
-        int stretches = 0, covered = 0;
-        for (int h = 0; h < hits; h++) {
-            final int i = at[h], n = number[h];
-            if (decide && (covered >= enough || covered + length - Math.max(0, i - reach) < enough)) {
-                break;
-            }
-            int left = i + k;                                    // where the stretch that ends here starts
-            for (int t = from[n]; t < from[n + 1]; t++) {
-                final int d = 2 * diagonals.slot(place[t] - i + positions, zero);
-                final int before = runs[d] - zero;               // the k-mer before this one on the diagonal
-                runs[d] = zero + i;
-                if (before < 0 || i - before > MAX_GAP) {
-                    runs[d + 1] = i;
-                } else if (i - runs[d + 1] >= k / 2) {           // a lone k-mer may be chance
-                    left = Math.min(left, before - runs[d + 1] >= k / 2 ? before : runs[d + 1]);
+        final Cover cover = scratch.cover;
+        cover.start(scratch.diagonals(places, this.length + positions), positions);
+        cover.add(this, at, number, hits, length, enough, decide);
+        scratch.trim();
+        return cover.covered;
+    }
+
+    /** The stretches of a query that are in shared runs, from its k-mers one after the other. */
+    private static final class Cover {
+
+        private Diagonals diagonals;
+        private int zero;
+        private int positions;
+        private int[] start = new int[16], end = new int[16];    // the stretches, apart from each other
+        private int stretches;
+        int covered;                                             // bases in them
+
+        /** Begins a query with so many k-mer positions. */
+        void start(Diagonals diagonals, int positions) {
+            this.diagonals = diagonals;
+            this.positions = positions;
+            zero = diagonals.advance(positions + MAX_GAP + 1);
+            stretches = 0;
+            covered = 0;
+        }
+
+        /** Whether enough bases are covered, or can no longer be when the next k-mer is at i or later. */
+        static boolean isDecided(int covered, int i, int length, int enough, int k) {
+            final int reach = MAX_GAP + k / 2;                   // a stretch starts at most this far back
+            return covered >= enough || covered + length - Math.max(0, i - reach) < enough;
+        }
+
+        /**
+         * The next k-mers of the query: they are at these places, and have these numbers in the container.
+         * All of them are taken in one loop on local variables; with a call for each it was three times slower.
+         */
+        void add(SharedRuns runs, int[] at, int[] number, int hits, int length, int enough, boolean decide) {
+            final Diagonals diagonals = this.diagonals;
+            final int[] from = runs.from, place = runs.place, table = diagonals.runs;
+            final int k = runs.k, zero = this.zero, positions = this.positions;
+            int[] start = this.start, end = this.end;
+            int stretches = this.stretches, covered = this.covered;
+            for (int h = 0; h < hits; h++) {
+                final int i = at[h], n = number[h];
+                if (decide && isDecided(covered, i, length, enough, k)) {
+                    break;
                 }
-            }
-            if (left < i + k) {
-                covered += i + k - left;
-                while (stretches > 0 && end[stretches - 1] >= left) {
-                    stretches--;
-                    covered -= end[stretches] - Math.max(left, start[stretches]);
-                    if (start[stretches] < left) {
-                        left = start[stretches];
+                int left = i + k;                                // where the stretch that ends here starts
+                for (int t = from[n]; t < from[n + 1]; t++) {
+                    final int d = 2 * diagonals.slot(place[t] - i + positions, zero);
+                    final int before = table[d] - zero;          // the k-mer before this one on the diagonal
+                    table[d] = zero + i;
+                    if (before < 0 || i - before > MAX_GAP) {
+                        table[d + 1] = i;
+                    } else if (i - table[d + 1] >= k / 2) {      // a lone k-mer may be chance
+                        left = Math.min(left, before - table[d + 1] >= k / 2 ? before : table[d + 1]);
                     }
                 }
-                if (stretches == start.length) {
-                    start = Arrays.copyOf(start, 2 * stretches);
-                    end = Arrays.copyOf(end, 2 * stretches);
+                if (left < i + k) {
+                    covered += i + k - left;
+                    while (stretches > 0 && end[stretches - 1] >= left) {
+                        stretches--;
+                        covered -= end[stretches] - Math.max(left, start[stretches]);
+                        if (start[stretches] < left) {
+                            left = start[stretches];
+                        }
+                    }
+                    if (stretches == start.length) {
+                        start = this.start = Arrays.copyOf(start, 2 * stretches);
+                        end = this.end = Arrays.copyOf(end, 2 * stretches);
+                    }
+                    start[stretches] = left;
+                    end[stretches++] = i + k;
                 }
-                start[stretches] = left;
-                end[stretches++] = i + k;
             }
+            this.stretches = stretches;
+            this.covered = covered;
         }
-        scratch.trim();
-        return covered;
     }
 
     /** What a thread needs for a query, kept for its next one. */
@@ -290,6 +346,7 @@ final class SharedRuns {
         final byte[] letters = new byte[STRETCH];
         final long[] some = new long[STRETCH + 1];
         final int[] where = new int[STRETCH + 1];
+        final Cover cover = new Cover();
         private final Diagonals direct = new Diagonals(), hashed = new Diagonals();
 
         /** A table for so many places on so many diagonals. */
@@ -302,6 +359,7 @@ final class SharedRuns {
         }
 
         void trim() {
+            cover.diagonals = null;                              // it may be a large one
             if (at.length > KEPT) {
                 at = new int[1 << 10];
                 number = new int[1 << 10];
