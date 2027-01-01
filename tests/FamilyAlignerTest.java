@@ -117,26 +117,52 @@ final class FamilyAlignerTest {
     private static void alone() {
         Random rnd = new Random(6);
         int bad = 0;
-        int[] whole = new int[2];
-        for (int t = 0; t < 120; t++) {
+        int[] kinds = new int[3];                // not known, the whole seed, a part of it
+        for (int t = 0; t < 150; t++) {
             String unit = dna(rnd, 3 + rnd.nextInt(400));
-            String s = switch (t % 4) {
+            String s = switch (t % 5) {
                 case 0 -> dna(rnd, 40 + rnd.nextInt(900));
                 case 1 -> dna(rnd, 1001 + rnd.nextInt(2000));
                 case 2 -> mutate(rnd, unit.repeat(1 + 2500 / unit.length()), 0.05, 0.01);
-                default -> dna(rnd, 500) + unit + dna(rnd, 700) + unit;
+                case 3 -> dna(rnd, 500) + unit + dna(rnd, 700) + unit;
+                default -> dna(rnd, 20 + t).repeat(20 + rnd.nextInt(20)) + dna(rnd, rnd.nextInt(600));      // begins with frequent k-mers
             };
             byte[] seed = FamilyAligner.encode(s);
             FamilyAligner al = new FamilyAligner(seed, 1_000_000L);
-            boolean known = al.isWholeAlone();
-            whole[known ? 1 : 0]++;
-            FamilyAligner.Alignment r = al.align(seed.clone());                      // calculated, for it is another array
-            boolean all = r != null && r.seedStart() == 0 && r.copyStart() == 0 && new String(r.ops()).equals("M".repeat(seed.length));
-            bad += known && !(all && r.score() == al.align(seed).score()) ? 1 : 0;
+            int start = al.startAlone();
+            kinds[start < 0 ? 0 : start == 0 ? 1 : 2]++;
+            bad += isSameAlone(al, seed) ? 0 : 1;
         }
-        TestRunner.eq("a seed that is whole alone aligns to itself so", 0, bad);
-        TestRunner.ok("most seeds are: " + whole[1] + ", tandem ones with a frequent beginning are not: " + whole[0], whole[1] > 80 && whole[0] > 3);
-        TestRunner.ok("nor is one with an unknown base", !new FamilyAligner(FamilyAligner.encode(dna(rnd, 200) + "n")).isWholeAlone());
+        TestRunner.eq("a seed aligns to itself as is known in advance", 0, bad);
+        TestRunner.ok("the whole of most seeds does: " + kinds[1] + ", of some with a frequent beginning a part: " + kinds[2],
+                kinds[1] > 100 && kinds[2] > 5 && kinds[0] + kinds[1] + kinds[2] == 150);
+
+        byte[] array = FamilyAligner.encode(dna(rnd, 171).repeat(40));
+        FamilyAligner al = new FamilyAligner(array, 1_000_000L);
+        TestRunner.ok("an array without any anchor does as a whole", al.isWholeAlone() && isSameAlone(al, array));
+        array = FamilyAligner.encode(dna(rnd, 171).repeat(70));
+        al = new FamilyAligner(array, 1_000_000L);
+        TestRunner.ok("a longer one is left to the calculation", al.startAlone() < 0 && isSameAlone(al, array));
+        array = FamilyAligner.encode(dna(rnd, 171).repeat(60) + dna(rnd, 300));
+        al = new FamilyAligner(array, 1_000_000L);
+        TestRunner.ok("one that an anchor ends begins " + al.startAlone() + " bases behind its start",
+                al.startAlone() > 7000 && !al.isWholeAlone() && isSameAlone(al, array));
+        byte[] unknown = FamilyAligner.encode(dna(rnd, 200) + "n");
+        TestRunner.ok("one with an unknown base is left to the calculation", !new FamilyAligner(unknown).isWholeAlone()
+                && new FamilyAligner(unknown).startAlone() < 0);
+    }
+
+    /** Whether the seed and a copy of it, whose alignment is calculated, give the same, and it is what startAlone says. */
+    private static boolean isSameAlone(FamilyAligner al, byte[] seed) {
+        FamilyAligner.Alignment known = al.align(seed);
+        FamilyAligner.Alignment r = al.align(seed.clone());
+        if (known == null || r == null) {
+            return known == r;
+        }
+        int start = al.startAlone();
+        return known.seedStart() == r.seedStart() && known.copyStart() == r.copyStart() && known.score() == r.score()
+                && Arrays.equals(known.ops(), r.ops())
+                && (start < 0 || r.seedStart() == start && new String(r.ops()).equals("M".repeat(seed.length - start)));
     }
 
     /** The ways through the gaps and ends of a chain, calculated in part, are those of all cells. */

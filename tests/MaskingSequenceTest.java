@@ -46,6 +46,39 @@ final class MaskingSequenceTest {
         TestRunner.eq("one group has nothing in common with another", new long[0],
                 new MaskingSequence(new int[]{0, 0, 0}).maskCombined(genomes, no, K, MIN, 2 * K));
         againstBothStrands(rnd);
+        borders(rnd, a, b);
+    }
+
+    /** Blocks are built in stretches of 2^17 bases; nothing may change where two of them meet. */
+    private static void borders(Random rnd, String a, String b) {
+        int border = 1 << 17;
+        String before = dna(rnd, border);
+        String two = "a" + a + "c" + dna(rnd, 28) + "a" + b + "c";
+        String after = dna(rnd, 300) + "g" + a + "t" + dna(rnd, 28) + "g" + b + "t" + dna(rnd, 300);
+        StringBuilder bad = new StringBuilder();
+        for (int d = 0; d <= two.length(); d++) {
+            String s = before.substring(d) + two + after;
+            int p = border - d + 1, q = p + two.length() + 300;
+            if (!java.util.Arrays.equals(mask(s, 29), new int[]{p, 100, p + 130, 100, q, 100, q + 130, 100})
+                    || !java.util.Arrays.equals(mask(s, 30), new int[]{p, 230, q, 230})) {
+                bad.append(d).append(' ');
+            }
+        }
+        TestRunner.eq("places of a border within two repeats at which their blocks are wrong", "", bad.toString());
+
+        // an STR that lies over the border, begins behind it, or ends before it
+        String tail = a + b + dna(rnd, 200) + b + a + dna(rnd, 50);
+        for (int at : new int[]{border - 30, border, border - 64}) {
+            String s = before.substring(150) + tail + tail;
+            int[] str = {5, 20, at, 64, at + 90, 12, s.length() - 9, 9};
+            byte[] ssr = new byte[s.length()];
+            for (int i = 0; i < str.length; i += 2) {
+                java.util.Arrays.fill(ssr, str[i], str[i] + str[i + 1], (byte) 1);
+            }
+            int[] fast = new MaskingSequence().mask(s, str, K, 20, 10);
+            TestRunner.ok("an STR at " + (at - border) + " from a border", fast.length > 4
+                    && java.util.Arrays.equals(slowMask(s, ssr, K, 20, 10), fast));
+        }
     }
 
     /** The canonical one-strand masker against a plain count of both strands. */

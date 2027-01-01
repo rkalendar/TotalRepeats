@@ -1,3 +1,5 @@
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.util.List;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 
@@ -96,6 +98,8 @@ final class FastaReaderTest {
         TestRunner.eq("long lines are read in full", residues.toString(), lines.getSequences().get(0));
         TestRunner.eq("and counted", residues.length(), lines.getTotalResidues());
 
+        pieces();
+
         // ── accessors are unmodifiable, so callers cannot corrupt the reader ──
         List<String> seqs = r.getSequences();
         TestRunner.throwsEx("getSequences() is unmodifiable",
@@ -103,6 +107,40 @@ final class FastaReaderTest {
         List<String> names = r.getNames();
         TestRunner.throwsEx("getNames() is unmodifiable",
                 UnsupportedOperationException.class, () -> names.add("x"));
+    }
+
+    /** The file comes in pieces that may end anywhere, also within a name or between CR and LF. */
+    private static void pieces() {
+        for (String end : new String[]{"\n", "\r\n", "\r"}) {
+            byte[] file = String.join(end, "no record", ">one \u0434 1", "ACGu", "", "N-n", ">", ">three", "tt>t", "  a", "").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] wrong = String.join(end, ">a", "", "AC", "A\u0421").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            StringBuilder bad = new StringBuilder();
+            for (int size = 1; size <= file.length; size++) {
+                if (!read(file, size, true).equals("[one \u0434 1, , three] [acgtnn, , ttta] 10")
+                        || !read(file, size, false).equals("[one \u0434 1, , three] [ACGuNn, , ttta] 10")
+                        || !read(wrong, size, true).startsWith("line 4 ")) {
+                    bad.append(size).append(' ');
+                }
+            }
+            TestRunner.eq("sizes of the pieces with which a file is read wrong, lines end with " + end.length() + " of " + (int) end.charAt(0), "", bad.toString());
+        }
+        TestRunner.eq("a name that ends with the file", "[a] [] 0", read(">a".getBytes(US_ASCII), 1, true));
+        String s = "acgtn".repeat(500_000);                     // more than there is room for at first
+        TestRunner.ok("a record of millions of bases", read((">a\n" + s + "\n>b\ncc").getBytes(US_ASCII), 100_000, true).equals("[a, b] [" + s + ", cc] 2500002"));
+    }
+
+    private static String read(byte[] file, int size, boolean normalize) {
+        try {
+            FastaReader r = FastaReader.parse(new ByteArrayInputStream(file) {
+                @Override
+                public synchronized int read(byte[] b, int off, int len) {
+                    return super.read(b, off, Math.min(len, size));
+                }
+            }, normalize, "plain");
+            return r.getNames() + " " + r.getSequences() + " " + r.getTotalResidues();
+        } catch (IOException e) {
+            return e.getMessage();
+        }
     }
 
     private static String failure(byte[] file) {

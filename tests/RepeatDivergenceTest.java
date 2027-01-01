@@ -15,6 +15,7 @@ final class RepeatDivergenceTest {
         byHand();
         knownAge();
         samples();
+        arrays();
         consensuses();
         figure();
     }
@@ -80,6 +81,25 @@ final class RepeatDivergenceTest {
         RepeatDivergence.Family one = family(0, false, c);
         TestRunner.ok("the same on one thread", one.mean() == all.mean() && one.median() == all.median()
                 && Arrays.equals(one.bins(), all.bins()));
+    }
+
+    /** Arrays of very different length, of which the longest one begins with very frequent k-mers. */
+    private static void arrays() {
+        Random rnd = new Random(9);
+        String unit = random(rnd, 171);
+        String[] c = new String[12];
+        for (int i = 0; i < c.length; i++) {
+            StringBuilder s = new StringBuilder(i == 0 ? unit.repeat(20) : "");
+            for (char x : unit.repeat(80 / (i + 1) + 2).toCharArray()) {
+                s.append(rnd.nextInt(12) == 0 ? change(x, rnd.nextInt(3) > 0) : x);
+            }
+            c[i] = s.toString();
+        }
+        RepeatDivergence.Family all = family(0, true, c);
+        RepeatDivergence.Family one = family(0, false, c);
+        TestRunner.eq("all arrays are measured", 12, all.measured());
+        TestRunner.ok("arrays on all threads have the distance that they have on one", one.mean() == all.mean()
+                && one.median() == all.median() && one.measuredBp() == all.measuredBp() && Arrays.equals(one.bins(), all.bins()));
     }
 
     /** The order in which the families are taken and the threads change nothing. */

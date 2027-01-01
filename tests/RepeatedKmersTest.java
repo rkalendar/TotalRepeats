@@ -1,8 +1,9 @@
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
 
-/** The partitioned k-mer counter against a plain count of both strands. */
+/** The windows with repeated k-mers against a plain count of both strands. */
 final class RepeatedKmersTest {
 
     private RepeatedKmersTest() {
@@ -22,31 +23,25 @@ final class RepeatedKmersTest {
         long found = 0;
         for (int k : new int[]{1, 4, 9, 12, 19, 21, 30}) {
             Map<Long, Integer> count = plain(seqs, k);
-            long repeated = count.values().stream().filter(n -> n > 1).count();
-            found += repeated;
+            long[][] expected = windows(seqs, k, count);
+            found += bits(expected);
             // in one pass, and in 2, 8 and 64 of them
             for (long perPass : new long[]{1 << 20, 40000, 6000, 800}) {
-                RepeatedKmers r = RepeatedKmers.of(seqs, null, k, perPass);
-                boolean same = r.size() == repeated;
-                for (Map.Entry<Long, Integer> e : count.entrySet()) {
-                    same &= r.contains(e.getKey()) == (e.getValue() > 1);
-                }
-                for (int i = 0; i < 2000; i++) {
-                    long x = rnd.nextLong() & ((1L << (2 * k)) - 1);
-                    same &= r.contains(x) == (count.getOrDefault(x, 0) > 1);
-                }
+                boolean same = Arrays.deepEquals(expected, RepeatedKmers.windows(seqs, null, k, perPass));
                 bad.append(same ? "" : k + "/" + perPass + " ");
             }
         }
-        TestRunner.eq("repeated k-mers of both strands, in one or more passes", "", bad.toString());
-        TestRunner.ok("the fixture has repeated k-mers: " + found, found > 3000);
+        TestRunner.eq("windows repeated on both strands, in one or more passes", "", bad.toString());
+        TestRunner.ok("the fixture has repeated windows: " + found, found > 3000);
         groups(seqs);
-        TestRunner.eq("no sequence", 0L, RepeatedKmers.of(new String[0], 19).size());
-        TestRunner.ok("no k-mer is found in an empty set", !RepeatedKmers.of(new String[]{"acgt"}, 19).contains(0));
-        String far = "acgtacgtacgtacgtacg";
+        contigs(rnd, unit);
+        TestRunner.eq("no sequence", 0, RepeatedKmers.windows(new String[0], null, 19).length);
+        TestRunner.eq("sequences shorter than k have no such window", 0L, bits(RepeatedKmers.windows(new String[]{"acgt", "", "acgt"}, null, 19)));
         TestRunner.eq("no k-mer runs from one sequence into the next", 0L,
-                RepeatedKmers.of(new String[]{"cattgacca", "ttgcagt", "cattgacca", "ttgcagt"}, 12).size());
-        TestRunner.eq("a copy in another sequence counts", 1L, RepeatedKmers.of(new String[]{far, far}, 19).size());
+                bits(RepeatedKmers.windows(new String[]{"cattgacca", "ttgcagt", "cattgacca", "ttgcagt"}, null, 12)));
+        String far = "acgtacgtacgtacgtacg";
+        TestRunner.ok("a copy in another sequence counts",
+                Arrays.deepEquals(new long[][]{{1}, {1}}, RepeatedKmers.windows(new String[]{far, far}, null, 19)));
 
         // The diversity of the STR scan, counted from any window on, is that of the window alone.
         String s = dna(rnd, 300) + "ca".repeat(40) + "n" + "aag".repeat(30) + dna(rnd, 300);
@@ -94,21 +89,53 @@ final class RepeatedKmersTest {
                     String[] its = java.util.stream.IntStream.range(0, 5).filter(i -> group[i] == own).mapToObj(i -> seqs[i]).toArray(String[]::new);
                     plain(its, k).keySet().forEach(code -> groups.merge(code, 1, Integer::sum));
                 }
-                long shared = groups.values().stream().filter(n -> n > 1).count();
-                between += shared;
+                long[][] expected = windows(seqs, k, groups);
+                between += bits(expected);
                 for (long perPass : new long[]{1 << 20, 6000, 800}) {
-                    RepeatedKmers r = RepeatedKmers.of(seqs, group, k, perPass);
-                    boolean same = r.size() == shared;
-                    for (Map.Entry<Long, Integer> e : groups.entrySet()) {
-                        same &= r.contains(e.getKey()) == (e.getValue() > 1);
-                    }
+                    boolean same = Arrays.deepEquals(expected, RepeatedKmers.windows(seqs, group, k, perPass));
                     bad.append(same ? "" : k + "/" + perPass + " ");
                 }
-                within += RepeatedKmers.of(seqs, k).size() - shared;
+                within += bits(RepeatedKmers.windows(seqs, null, k)) - bits(expected);
             }
         }
-        TestRunner.eq("k-mers of at least two groups, in one or more passes", "", bad.toString());
-        TestRunner.ok("the fixture has k-mers of two groups and of one: " + between + ", " + within, between > 1000 && within > 1000);
+        TestRunner.eq("windows whose k-mer is in at least two groups, in one or more passes", "", bad.toString());
+        TestRunner.ok("the fixture has windows of two groups and of one: " + between + ", " + within, between > 1000 && within > 1000);
+    }
+
+    /** Thousands of short sequences, many of them empty, so that the stretches of the threads begin in any of them. */
+    private static void contigs(Random rnd, String unit) {
+        String[] seqs = new String[3000];
+        for (int i = 0; i < seqs.length; i++) {
+            int from = rnd.nextInt(unit.length() - 80);
+            seqs[i] = (i % 3 == 0) ? "" : (i % 7 == 0) ? unit.substring(from, from + rnd.nextInt(80)) : dna(rnd, rnd.nextInt(70));
+        }
+        StringBuilder bad = new StringBuilder();
+        for (int k : new int[]{8, 15}) {
+            long[][] expected = windows(seqs, k, plain(seqs, k));
+            for (long perPass : new long[]{1 << 20, 9000}) {
+                bad.append(Arrays.deepEquals(expected, RepeatedKmers.windows(seqs, null, k, perPass)) ? "" : k + "/" + perPass + " ");
+            }
+        }
+        TestRunner.eq("windows of thousands of short sequences", "", bad.toString());
+    }
+
+    /** The windows whose k-mer is counted more than once. */
+    private static long[][] windows(String[] seqs, int k, Map<Long, Integer> count) {
+        long[][] w = new long[seqs.length][];
+        for (int s = 0; s < seqs.length; s++) {
+            w[s] = new long[(seqs[s].length() + 63) / 64];
+            for (int i = 0; i + k <= seqs[s].length(); i++) {
+                String x = seqs[s].substring(i, i + k);
+                if (x.matches("[acgt]+") && count.getOrDefault(Math.min(code(x), code(Dna.ComplementDNA(x))), 0) > 1) {
+                    w[s][i / 64] |= 1L << (i % 64);
+                }
+            }
+        }
+        return w;
+    }
+
+    private static long bits(long[][] windows) {
+        return Arrays.stream(windows).flatMapToLong(Arrays::stream).map(Long::bitCount).sum();
     }
 
     /** The canonical code of every window without a gap, with the number of times it stands on either strand. */
