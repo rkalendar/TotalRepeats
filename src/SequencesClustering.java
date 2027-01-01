@@ -644,12 +644,16 @@ public final class SequencesClustering {
 
     // ── Parsing ─────────────────────────────────────────────────────────────────
     private static long[][] parseAndSortByLengthDesc(long[] offsets, int numSeqs) {
-        long[][] seqs = new long[numSeqs][2];
+        final long[] order = new long[numSeqs];                  // by length, and among equal ones as they come
         for (int j = 0; j < numSeqs; j++) {
-            seqs[j][0] = offsets[j * 2];
-            seqs[j][1] = offsets[j * 2 + 1];
+            order[j] = Integer.MAX_VALUE - offsets[j * 2 + 1] << 31 | j;
         }
-        Arrays.sort(seqs, (a, b) -> Long.compare(b[1], a[1]));
+        Arrays.parallelSort(order);
+        final long[][] seqs = new long[numSeqs][];
+        for (int i = 0; i < numSeqs; i++) {
+            final int j = (int) order[i] & Integer.MAX_VALUE;
+            seqs[i] = new long[]{offsets[j * 2], offsets[j * 2 + 1]};
+        }
         return seqs;
     }
 
@@ -2165,38 +2169,63 @@ public final class SequencesClustering {
         return (positions < 1) ? EMPTY_L : inParts(store.segment(s), from, positions, containK);
     }
 
-    /** The distinct k-mers of a text, each with the number of its part, or 0 when it stands in several. */
+    /** What a thread needs for {@link #inParts}: a hash table, which is clear between two calls, and the slots taken. */
+    private static final class PartTable {
+
+        static final ThreadLocal<PartTable> OWN = ThreadLocal.withInitial(PartTable::new);
+
+        long[] table = new long[0];
+        int[] taken = new int[0];
+    }
+
+    /** The distinct k-mers of a text, each with the number of the parts where it stands, see {@link KmerIndex#partsUpTo}. */
+    @SuppressWarnings("deprecation")                            // getBytes: one byte of every letter, and quick
     static long[] inParts(String text, int from, int positions, int k) {
         final int bits = Math.max(4, 33 - Integer.numberOfLeadingZeros(positions));     // 2 to 4 slots per k-mer
-        final long[] table = emptyTable(bits);
+        final PartTable own = PartTable.OWN.get();
+        if (own.table.length < 1 << bits) {
+            own.table = new long[1 << bits];
+            own.taken = new int[1 << bits];
+        }
+        final long[] table = own.table;
+        final int[] taken = own.taken;                          // most slots stay free, so they are not looked through
+        final byte[] letters = new byte[positions + k - 1];
+        text.getBytes(from, from + letters.length, letters, 0);
         final long mask = (1L << (2 * k)) - 1;
-        final int partLength = SharedRuns.partLength(positions);
+        final int partLength = SharedRuns.partLength(positions), slots = (1 << bits) - 1;
         long code = 0;
         int valid = 0, distinct = 0;
+        int end = 0;                                            // of the part
+        long part = 0;                                          // its number, from 1
         for (int i = 1 - k; i < positions; i++) {
-            final int b = baseCode(text.charAt(from + i + k - 1));
+            final int b = baseCode((char) (letters[i + k - 1] & 0xff));
             valid = (b < 0) ? 0 : valid + 1;
             code = ((code << 2) | (b & 3)) & mask;
+            if (i == end) {
+                part++;
+                end += partLength;
+            }
             if (valid < k) {
                 continue;
             }
-            final long stored = ((long) (i / partLength + 1) << (2 * k) | code) + 1;    // 0 = free slot
+            final long stored = (part << (2 * k) | code) + 1;   // 0 = free slot
             int slot = (int) (code * 0x9E3779B97F4A7C15L >>> (64 - bits));
-            while (table[slot] != 0 && ((table[slot] - 1) & mask) != code) {
-                slot = (slot + 1) & ((1 << bits) - 1);
+            long there;
+            while ((there = table[slot]) != 0 && ((there - 1) & mask) != code) {
+                slot = (slot + 1) & slots;
             }
-            if (table[slot] == 0) {
+            if (there == 0) {
                 table[slot] = stored;
-                distinct++;
-            } else if (table[slot] != stored) {
-                table[slot] = code + 1;
+                taken[distinct++] = slot;
+            } else if (there != stored) {
+                final int parts = (int) (there - 1 >>> (2 * k));
+                table[slot] = ((long) KmerIndex.partsUpTo(parts, (int) part - 1) << (2 * k) | code) + 1;
             }
         }
         final long[] out = new long[distinct];
-        for (int slot = 0, n = 0; n < distinct; slot++) {
-            if (table[slot] != 0) {
-                out[n++] = table[slot] - 1;
-            }
+        for (int n = 0; n < distinct; n++) {
+            out[n] = table[taken[n]] - 1;
+            table[taken[n]] = 0;
         }
         return out;
     }
@@ -2226,29 +2255,28 @@ public final class SequencesClustering {
             final int[] block = blocks;
             final int items = block.length;
             // The first seed that takes the item so far, as 2 * seed, + 1 for its reverse complement.
-            final AtomicIntegerArray taker = new AtomicIntegerArray(items);
-            long held = 0, gone = 0;                             // k-mers of the items, and of those done with
-            for (int i = 0; i < items; i++) {
-                taker.setPlain(i, FREE);
-                held += index.size(i);
-            }
+            final int[] length = lengths(block);
+            final AtomicIntegerArray taker = free(items);
+            final long held = index.sizes();                     // k-mers of the items
+            long gone = 0;                                       // and of those done with
             int at = 0;
             while (at < items && gone <= held / 4) {
                 int n = 0;
-                for (long bases = 0; at < items && n < most && bases < SEED_BATCH_BASES; at++) {
-                    if (taker.get(at) == FREE) {
-                        batch[n++] = at;
-                        bases += sequences[block[at]][1];
-                        gone += index.size(at);                  // never a candidate again
-                    }
+                at = nextFree(taker, at);                        // the last batch may have taken it meanwhile
+                for (long bases = 0; at < items && n < most && bases < SEED_BATCH_BASES; at = nextFree(taker, at + 1)) {
+                    batch[n++] = at;
+                    bases += sequences[block[at]][1];
+                    gone += index.size(at);                      // never a candidate again
                 }
                 final int seeds = n, behind = at;
-                final int[][] located = new int[seeds][];
-                final int[][] members = new int[seeds][], others = new int[seeds][];
+                final KmerIndex.Located[] located = new KmerIndex.Located[seeds];
+                final Container[] container = new Container[seeds];
+                final int[][] members = new int[seeds][];
                 forEachInTurn(seeds, b -> {
                     if (index.size(batch[b]) >= MIN_SHARED_KMERS) {
-                        located[b] = index.locate(distinctKmers(block[batch[b]]));
-                        members[b] = taken(batch[b], block, index, located[b], batch[b] + 1, behind, tallies, taker);
+                        container[b] = container(block[batch[b]]);
+                        located[b] = index.from(index.locate(distinctKmers(block[batch[b]])), batch[b] + 1);
+                        members[b] = taken(batch[b], container[b], block, length, index, located[b], batch[b] + 1, behind, tallies, taker);
                     }
                 });
                 int taken = 0;
@@ -2265,10 +2293,18 @@ public final class SequencesClustering {
                 } else if (taken > seeds / 4) {
                     most = Math.max(most / 2, fewest);
                 }
-                forEachInTurn(seeds, b -> {
+                // The seeds of a small batch are compared with some stretches of the others at a time: one seed
+                // may need as long as all the rest of its batch.
+                final int stretches = (items - behind + KmerIndex.STRETCH - 1) / KmerIndex.STRETCH;
+                final int shares = (fewest == 1) ? 1 : Math.max(1, Math.min(stretches, SHARES * threads() / seeds));
+                final int[][] others = new int[seeds * shares][];
+                forEachInTurn(others.length, t -> {
+                    final int b = t / shares, share = t % shares;
                     if (located[b] != null) {
-                        others[b] = taken(batch[b], block, index, located[b], behind, items, tallies, taker);
-                        take(others[b], batch[b], taker);
+                        final int from = behind + (int) ((long) stretches * share / shares) * KmerIndex.STRETCH;
+                        final int to = Math.min(items, behind + (int) ((long) stretches * (share + 1) / shares) * KmerIndex.STRETCH);
+                        others[t] = taken(batch[b], container[b], block, length, index, index.from(located[b], from), from, to, tallies, taker);
+                        take(others[t], batch[b], taker);
                     }
                 });
 
@@ -2276,18 +2312,14 @@ public final class SequencesClustering {
                     if (located[b] == null) {
                         continue;
                     }
-                    boolean matched = false;
-                    for (int[] found : new int[][]{members[b], others[b]}) {
-                        for (int member : found) {
-                            final int item = member >>> 1;
-                            if (taker.get(item) >>> 1 == batch[b]) {
-                                clusterIds[block[item]] = (member & 1) == 0 ? nextCluster + 1 : -nextCluster - 1;
-                                matched = true;
-                                gone += (item >= behind) ? index.size(item) : 0;
-                            }
-                        }
+                    final int id = nextCluster + 1;
+                    final long first = assign(members[b], batch[b], id, block, index, taker);
+                    long later = 0;
+                    for (int t = b * shares; t < (b + 1) * shares; t++) {
+                        later += assign(others[t], batch[b], id, block, index, taker);
                     }
-                    if (matched) {
+                    gone += later;
+                    if (first + later > 0) {
                         clusterIds[block[batch[b]]] = ++nextCluster;
                     }
                 }
@@ -2304,6 +2336,50 @@ public final class SequencesClustering {
         return nextCluster + 1;
     }
 
+    // The loops of clusterContainmentIndexed over single blocks are methods of their own. Java
+    // compiled it once for every loop that ran long, each time with all that it calls.
+
+    /** The lengths of the blocks side by side: nearly every item that shares k-mers with a seed is asked for its own. */
+    private int[] lengths(int[] block) {
+        final int[] length = new int[block.length];
+        for (int i = 0; i < length.length; i++) {
+            length[i] = (int) sequences[block[i]][1];
+        }
+        return length;
+    }
+
+    private static AtomicIntegerArray free(int items) {
+        final AtomicIntegerArray taker = new AtomicIntegerArray(items);
+        for (int i = 0; i < items; i++) {
+            taker.setPlain(i, FREE);
+        }
+        return taker;
+    }
+
+    /** The first free item from {@code at} on, or the number of items. */
+    private static int nextFree(AtomicIntegerArray taker, int at) {
+        final int items = taker.length();
+        while (at < items && taker.get(at) != FREE) {
+            at++;
+        }
+        return at;
+    }
+
+    /** Puts the blocks that the seed has taken into its cluster; their k-mers together, more than 0 if there is one. */
+    private long assign(int[] found, int seed, int id, int[] block, KmerIndex index, AtomicIntegerArray taker) {
+        long kmers = 0;
+        for (int member : found) {
+            final int item = member >>> 1;
+            if (taker.get(item) >>> 1 == seed) {
+                clusterIds[block[item]] = (member & 1) == 0 ? id : -id;
+                kmers += index.size(item);
+            }
+        }
+        return kmers;
+    }
+
+    /** In {@link #clusterContainmentIndexed}: so many shares of the work for every thread, if there are few seeds. */
+    private static final int SHARES = 3;
     /** In {@link #clusterContainmentIndexed}: no seed takes the block. */
     private static final int FREE = Integer.MAX_VALUE;
     /** Bases of undecided blocks from which on one seed keeps several threads busy. */
@@ -2316,74 +2392,103 @@ public final class SequencesClustering {
         }
     }
 
+    /** Items that belong with a seed, and those that may do so. */
+    private static final class Candidates {
+
+        int[] found = new int[16];             // 2 * item, + 1 for a reverse complement
+        int n;
+        long[] ask = new long[16];             // the same for those whose k-mers must be looked at in order, and the parts that have them
+        int asked;
+        long bases;                            // of the latter
+
+        void found(int member) {
+            found = (n < found.length) ? found : Arrays.copyOf(found, 2 * n);
+            found[n++] = member;
+        }
+
+        void ask(int member, int parts, int length) {
+            ask = (asked < ask.length) ? ask : Arrays.copyOf(ask, 2 * asked);
+            ask[asked++] = (long) member << KmerIndex.PARTS | parts;
+            bases += length;
+        }
+    }
+
     /**
      * The items from .. to - 1 that belong with a seed, as 2 * item, + 1 for a reverse
      * complement. Those that an earlier seed has taken by now may be missing.
      *
-     * @param block the block that is an item of the index
+     * @param container the sequence of the seed
+     * @param block   the block that is an item of the index
+     * @param length  its length
+     * @param located the k-mers of the seed, whose lists are at the item from, and at the item to afterwards
      */
-    private int[] taken(int seed, int[] block, KmerIndex index, int[] located, int from, int to,
-            ThreadLocal<KmerIndex.Tally> tallies, AtomicIntegerArray taker) {
+    private int[] taken(int seed, Container container, int[] block, int[] length, KmerIndex index, KmerIndex.Located located,
+            int from, int to, ThreadLocal<KmerIndex.Tally> tallies, AtomicIntegerArray taker) {
         final double pow4k = Math.pow(4, containK);
-        // Nearly all pairs share too little, whatever the floor is, see byShare. The first look at
-        // a block therefore needs nothing but its count and its size.
-        final double least = FAR_BELOW * Math.min(MIN_CONTAINMENT, MIN_INTACT + index.size(seed) / pow4k);
         final KmerIndex.Tally tally = tallies.get();
-        final int[] next = index.from(located, from);
-        int[] found = new int[16];
-        long[] ask = new long[16];
-        int n = 0, asked = 0;
-        long bases = 0;
+        final Candidates candidates = new Candidates();
         for (int lo = from; lo < to; lo += KmerIndex.STRETCH) {
-            index.count(located, next, tally, lo, Math.min(to, lo + KmerIndex.STRETCH));
-            for (int t = 0; t < tally.n; t++) {
-                final int own = tally.touched[t], item = lo + own;
-                final int same = tally.same(own), opposite = tally.opposite(own), most = Math.max(same, opposite);
-                if (most < least * index.size(item) || taker.getPlain(item) < 2 * seed) {
-                    continue;
-                }
-                final int member = 2 * item + (same < opposite ? 1 : 0), length = (int) sequences[block[item]][1];
-                final int v = byShare(most, index.size(item), index.size(seed), pow4k);
-                if (v == YES) {
-                    found = (n < found.length) ? found : Arrays.copyOf(found, 2 * n);
-                    found[n++] = member;
-                } else if (v == ASK_ORDER && SharedRuns.possible(tally.parts(own, same < opposite),
-                        length - containK + 1, containK, basesNeeded(length))) {
-                    ask = (asked < ask.length) ? ask : Arrays.copyOf(ask, 2 * asked);
-                    ask[asked++] = member;
-                    bases += length;
-                }
-            }
+            index.count(located, tally, lo, Math.min(to, lo + KmerIndex.STRETCH));
+            judge(seed, lo, length, index, tally, pow4k, taker, candidates);
             tally.clear();
         }
-
-        if (asked > 0) {
-            // This thread may turn to another seed while it waits for the others: the tally is clear.
-            final Container container = container(block[seed]);
-            final long[] undecided = ask;
-            final IntConsumer decide = a -> {
-                final int item = (int) (undecided[a] >>> 1);
-                if (taker.getPlain(item) < 2 * seed || !inRuns(container, block[item], (undecided[a] & 1) == 1)) {
-                    undecided[a] = -1;
-                }
-            };
-            if (bases < PARALLEL_ORDER_BASES) {
-                for (int a = 0; a < asked; a++) {
-                    decide.accept(a);
-                }
-            } else {
-                container.runs();                                // built once, before the others ask for it
-                Arrays.sort(undecided, 0, asked);                // by item number: by length, descending
-                forEachInTurn(asked, decide);
+        final int asked = candidates.asked;
+        if (asked == 0) {
+            return Arrays.copyOf(candidates.found, candidates.n);
+        }
+        // This thread may turn to another seed while it waits for the others: the tally is clear.
+        final long[] undecided = candidates.ask;
+        final IntConsumer decide = a -> {
+            final int member = (int) (undecided[a] >>> KmerIndex.PARTS), item = member >>> 1;
+            if (taker.getPlain(item) < 2 * seed || !inRuns(container, block[item], (member & 1) == 1,
+                    (int) undecided[a] & KmerIndex.ALL_PARTS)) {
+                undecided[a] = -1;
             }
-            found = Arrays.copyOf(found, n + asked);
+        };
+        if (candidates.bases < PARALLEL_ORDER_BASES) {
             for (int a = 0; a < asked; a++) {
-                if (undecided[a] >= 0) {
-                    found[n++] = (int) undecided[a];
-                }
+                decide.accept(a);
+            }
+        } else {
+            container.runs();                                    // built once, before the others ask for it
+            Arrays.sort(undecided, 0, asked);                    // by item number: by length, descending
+            forEachInTurn(asked, decide);
+        }
+        for (int a = 0; a < asked; a++) {
+            if (undecided[a] >= 0) {
+                candidates.found((int) (undecided[a] >>> KmerIndex.PARTS));
             }
         }
-        return Arrays.copyOf(found, n);
+        return Arrays.copyOf(candidates.found, candidates.n);
+    }
+
+    /** Looks at the shares of k-mers of the items in the tally, the first of which is the item {@code lo}. */
+    private void judge(int seed, int lo, int[] length, KmerIndex index, KmerIndex.Tally tally, double pow4k,
+            AtomicIntegerArray taker, Candidates candidates) {
+        final int kmers = index.size(seed), k = containK;
+        // Nearly all pairs share too little, whatever the floor is, see byShare. The first look at
+        // a block therefore needs nothing but its count and its size.
+        final double least = FAR_BELOW * Math.min(MIN_CONTAINMENT, MIN_INTACT + kmers / pow4k);
+        for (int t = 0; t < tally.n; t++) {
+            final int own = tally.touched[t], item = lo + own;
+            final int same = tally.same(own), opposite = tally.opposite(own), most = Math.max(same, opposite);
+            if (most < MIN_SHARED_KMERS || most < least * index.size(item) || taker.getPlain(item) < 2 * seed) {
+                continue;
+            }
+            final int v = byShare(most, index.size(item), kmers, pow4k);
+            if (v == NO) {
+                continue;
+            }
+            final int member = 2 * item + (same < opposite ? 1 : 0);
+            if (v == YES) {
+                candidates.found(member);
+                continue;
+            }
+            final int parts = tally.parts(own, same < opposite), bases = length[item];
+            if (SharedRuns.possible(parts, bases - k + 1, k, basesNeeded(bases))) {
+                candidates.ask(member, parts, bases);
+            }
+        }
     }
 
     /** Threads that a parallel stream started here has. */
@@ -2446,14 +2551,19 @@ public final class SequencesClustering {
 
         private final Supplier<String> text;
         private final int k;
-        private SharedRuns runs;
+        private volatile SharedRuns runs;
 
         Container(Supplier<String> text, int k) {
             this.text = text;
             this.k = k;
         }
 
-        private synchronized SharedRuns runs() {
+        private SharedRuns runs() {
+            final SharedRuns built = runs;
+            return (built != null) ? built : build();
+        }
+
+        private synchronized SharedRuns build() {
             if (runs == null) {
                 runs = new SharedRuns(text.get(), k);
             }
@@ -2461,8 +2571,8 @@ public final class SequencesClustering {
         }
 
         /** Whether at least MIN_CONTAINMENT of a part of a text, or of its reverse complement, lies in shared runs. */
-        boolean holdsRunsOf(String text, int from, int length, boolean reverse) {
-            return runs().covers(text, from, length, reverse, basesNeeded(length));
+        boolean holdsRunsOf(String text, int from, int length, boolean reverse, int parts) {
+            return runs().covers(text, from, length, reverse, parts, basesNeeded(length));
         }
     }
 
@@ -2473,14 +2583,19 @@ public final class SequencesClustering {
 
     /** Whether a block, or its reverse complement, stands in the container in the same order. */
     private boolean inRuns(Container container, int block, boolean reverse) {
+        return inRuns(container, block, reverse, KmerIndex.ALL_PARTS);
+    }
+
+    /** The same for a block that has k-mers of the container only in these of its parts. */
+    private boolean inRuns(Container container, int block, boolean reverse, int parts) {
         final long start = sequences[block][0];
         final int length = (int) sequences[block][1];
         final int s = store.segmentOf(start);
         final int from = (int) (start - store.segmentStart(s));
         if (length <= store.segment(s).length() - from) {
-            return container.holdsRunsOf(store.segment(s), from, length, reverse);   // no copy of the block
+            return container.holdsRunsOf(store.segment(s), from, length, reverse, parts);   // no copy of the block
         }
-        return container.holdsRunsOf(blockText(block), 0, length, reverse);
+        return container.holdsRunsOf(blockText(block), 0, length, reverse, parts);
     }
 
     private Container container(int seed) {

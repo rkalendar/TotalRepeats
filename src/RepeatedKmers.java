@@ -5,38 +5,40 @@ import java.util.stream.IntStream;
 /**
  * Marks the windows of a set of sequences whose canonical k-mer occurs at least twice in the
  * set, on both strands together. The canonical k-mer is the smaller of the codes of a k-mer and
- * of its reverse complement; see {@link Roller}.
+ * of its reverse complement; see {@link Kmers}.
  *
  * <p>One hash table over all k-mers of a genome is far larger than the processor cache, so
  * nearly every k-mer counted or looked up in it waits for the main memory. Here the k-mers are
- * first dealt into parts by their hash, and each part is counted on its own in a table that fits
- * in the cache. The same table then tells of every dealt k-mer whether it is repeated, one bit
- * each. Who goes through the sequences once more, in the same order, meets the k-mers of every
- * part in the order in which they were dealt, and so takes their bits one after another; nothing
- * is looked up. The parts are independent, so all threads work at once, and the result does not
- * depend on their number.
+ * first dealt into parts by their hash, a large part is dealt once more, and each of the small
+ * ones is counted on its own in a table that fits in the cache. That tells of every dealt k-mer
+ * whether it is repeated, one bit each. Who goes through the sequences once more, in the same
+ * order, meets the k-mers of every part in the order in which they were dealt, and so takes their
+ * bits one after another; nothing is looked up. The parts are independent, so all threads work at
+ * once, and the result does not depend on their number.
  *
- * <p>The dealt k-mers take 8 bytes each; when they would need more than a third of the heap, they
- * are dealt in several passes over the sequences. Each pass also takes the bits of the one before.
+ * <p>The hash is a number for every code, and a different one. The k-mers of one part have its
+ * first bits in common, so the others, at most 32, are all that is dealt: 4 bytes for each k-mer.
+ * When these would need more than a third of the heap, they are dealt in several passes.
  *
  * <p>When the sequences are put into groups, such as the genomes they belong to, the k-mers are
  * those that occur in at least two groups, however often within one.
  */
 final class RepeatedKmers {
 
-    /** Largest k: a code, plus one, and the mark "seen twice" fit in a long. */
-    static final int MAX_KMER = 30;
+    /** Most parts of one pass are 2 to this power: dealing into more of them misses the cache and the TLB. */
+    private static final int MOST_DEAL_BITS = 10;
+    /** Largest k: what the part does not tell of a code fits in an int. */
+    static final int MAX_KMER = (Integer.SIZE + MOST_DEAL_BITS) / 2;
 
     private static final long GOLDEN = 0x9E3779B97F4A7C15L;
-    private static final long TWICE = 1L << 62;
-    /** K-mers in a part on average, as long as MAX_PARTS allows. */
-    private static final int PART = 1 << 13;
-    /** Parts of one pass: dealing into more of them misses the cache and the TLB. */
-    private static final int MAX_PARTS = 1 << 12;
+    /** K-mers that are counted at a time, on average: their table fits in the cache of a processor core. */
+    private static final int PART = 1 << 12;
+    /** A part with more k-mers than this, a few very frequent ones, is not dealt once more. */
+    private static final int LARGE = 1 << 22;
+    /** K-mers of a part that are put aside before they are written to it, as many as a cache line holds. */
+    private static final int LINE = 16;
     /** Fewer k-mers than this are not worth waking other threads for. */
     private static final int PARALLEL_FROM = 1 << 15;
-    /** The round before pass 0. */
-    private static final int SIZES = -1;
 
     private final String[] seqs;
     private final int[] group;
@@ -47,14 +49,12 @@ final class RepeatedKmers {
     private final int passes;
     private final int dealBits;            // the last of partBits, which number the part within its pass
     private final int partBits;            // the top bits of the hash number the part
+    private final int restBits;            // its other bits
     private final long[][] windows;
 
     private RepeatedKmers(String[] seqs, int[] group, int k, long perPass) {
         if (k < 1 || k > MAX_KMER) {
             throw new IllegalArgumentException("k-mer length must be 1 to " + MAX_KMER + ": " + k);
-        }
-        if (group != null && Arrays.stream(group).max().orElse(0) >= 1L << (62 - 2 * k)) {
-            throw new IllegalArgumentException("Too many groups for k-mers of " + k);
         }
         this.seqs = seqs;
         this.group = group;
@@ -66,10 +66,12 @@ final class RepeatedKmers {
             windows[s] = new long[(seqs[s].length() + 63) >>> 6];
         }
         final long bases = start[seqs.length];
-        final int passBits = bits((bases + perPass - 1) / perPass);
+        final int passBits = Math.min(2 * k, bits((bases + perPass - 1) / perPass));
+        final int useful = Math.min(MOST_DEAL_BITS, bits((bases >>> passBits) / PART));
         this.passes = 1 << passBits;
-        this.dealBits = Math.min(bits(MAX_PARTS), bits((bases >>> passBits) / PART));
+        this.dealBits = Math.min(2 * k - passBits, Math.max(useful, 2 * k - passBits - Integer.SIZE));
         this.partBits = passBits + dealBits;
+        this.restBits = 2 * k - partBits;
         this.tasks = (bases < PARALLEL_FROM) ? 1 : 32;
         this.cut = new long[tasks + 1];
         for (int t = 1; t < tasks; t++) {
@@ -87,7 +89,7 @@ final class RepeatedKmers {
      * @param group numbers the group of every sequence from 0, and a k-mer must occur in two of them; null: every occurrence counts
      */
     static long[][] windows(String[] seqs, int[] group, int k) {
-        final long heap = Runtime.getRuntime().maxMemory() / 3 / Long.BYTES;
+        final long heap = Runtime.getRuntime().maxMemory() / 3 / ((group == null ? 1 : 2) * Integer.BYTES);
         return windows(seqs, group, k, Math.max(1 << 20, Math.min(1 << 30, heap)));
     }
 
@@ -113,109 +115,72 @@ final class RepeatedKmers {
         return s;
     }
 
-    private static int part(long hash, int partBits) {
-        return (partBits == 0) ? 0 : (int) (hash >>> (64 - partBits));
-    }
-
-    /** The slot in the table of a part: the hash bits after those that number the part. */
-    private static int slot(long hash, int partBits, int mask) {
-        return (int) ((hash << partBits) >>> Long.numberOfLeadingZeros(mask));
-    }
-
     // ---------- The passes ----------
-
-    /**
-     * What was found out of the k-mers of a pass.
-     *
-     * @param repeated a bit for every dealt k-mer
-     * @param next     per task and part: where its next k-mer was dealt to
-     */
-    private record Answers(long[] repeated, int[][] next) {
-    }
 
     private void mark() {
         final int[][] size = new int[tasks][1 << partBits];        // k-mers of every task in every part, of all passes
-        each(tasks, t -> round(t, SIZES, size[t], null, null));
-        Answers answers = null;
+        each(tasks, t -> through(t, (s, kmers) -> kmers.count(restBits, size[t])));
         for (int pass = 0; pass < passes; pass++) {
-            answers = count(pass, size, answers);
+            pass(pass, size);
         }
-        final Answers last = answers;
-        each(tasks, t -> round(t, passes, null, null, last));
     }
 
-    /**
-     * Task {@code t} goes through its k-mers, always in the same order. It deals those of this pass
-     * to the places {@code next} and takes the answers for those of the pass before. In the round
-     * {@link #SIZES} it only counts the k-mers of every part in {@code next}. A palindrome is met twice.
-     */
-    private void round(int t, int pass, int[] next, long[] dealt, Answers before) {
-        final int[] read = (before == null) ? null : before.next[t];
-        final long[] repeated = (before == null) ? null : before.repeated;
-        final int mask = (1 << dealBits) - 1;
+    /** What is done with the k-mers of sequence s. */
+    private interface Step {
+        void take(int s, Kmers kmers);
+    }
+
+    /** Task {@code t} goes through its k-mers, always in the same order. */
+    private void through(int t, Step step) {
+        final Kmers kmers = new Kmers(k);
         for (int s = sequenceOf(cut[t]); s < seqs.length && start[s] < cut[t + 1]; s++) {
-            final String seq = seqs[s];
-            final long[] marked = windows[s];
-            final long its = (group == null) ? 0 : (long) group[s] << (2 * k);
-            final int end = (int) Math.min(seq.length(), cut[t + 1] - start[s] + k - 1);
-            final Roller roller = new Roller(k);
-            for (int i = (int) Math.max(0, cut[t] - start[s]); i < end; i++) {
-                if (!roller.add(seq.charAt(i))) {
-                    continue;
-                }
-                final long code = roller.canonical();
-                final int part = part(code * GOLDEN, partBits);
-                final int dealtIn = part >>> dealBits;
-                for (int n = roller.palindrome() ? 2 : 1; n > 0; n--) {
-                    if (dealtIn == pass) {
-                        dealt[next[part & mask]++] = its | code;
-                    } else if (dealtIn == pass - 1) {
-                        final int at = read[part & mask]++;
-                        final int window = i - k + 1;
-                        marked[window >>> 6] |= (repeated[at >>> 6] >>> at & 1) << window;
-                    } else if (pass == SIZES) {
-                        next[part]++;
-                    }
-                }
+            final int from = (int) Math.max(0, cut[t] - start[s]);
+            final int to = (int) Math.min(seqs[s].length(), cut[t + 1] - start[s] + k - 1);
+            for (kmers.start(seqs[s], from, to); kmers.next();) {
+                step.take(s, kmers);
             }
         }
     }
 
-    /** Deals the k-mers of one pass, which takes the answers of the one before, and counts each part. */
-    private Answers count(int pass, int[][] size, Answers before) {
+    /** Deals the k-mers of one pass, counts each part, and marks the windows of those that are repeated. */
+    private void pass(int pass, int[][] size) {
         final int parts = 1 << dealBits;
         final int first = pass << dealBits;
         final int[] from = new int[parts];
         final int[] to = new int[parts];
         // Every task deals its stretch of the sequences; its own counters give it its own places.
-        final int[][] next = new int[tasks][parts];
+        final int[][] begin = new int[tasks][parts];
         int at = 0;
         for (int p = 0; p < parts; p++) {
             from[p] = at;
             for (int t = 0; t < tasks; t++) {
-                next[t][p] = at;
+                begin[t][p] = at;
                 at = Math.addExact(at, size[t][first + p]);
             }
             to[p] = at;
             at = Math.addExact(at, 63) & ~63;              // no two parts share a word of the answers
         }
-        final long[] dealt = new long[at];
-        final int[][] begin = new int[tasks][];
+        final int[] dealt = new int[at];
+        final int[] of = (group == null) ? null : new int[at];
         each(tasks, t -> {
-            begin[t] = next[t].clone();
-            round(t, pass, next[t], dealt, before);
+            final int[] next = begin[t].clone();
+            final int[] line = new int[parts * LINE];
+            final int[] waiting = new int[parts];
+            through(t, (s, kmers) -> kmers.deal(restBits, first, parts, next, line, waiting, dealt, of, of == null ? 0 : group[s]));
+            for (int p = 0; p < parts; p++) {
+                System.arraycopy(line, p * LINE, dealt, next[p], waiting[p]);
+            }
         });
 
         final long[] repeated = new long[at >>> 6];
-        final int workers = (tasks == 1) ? 1 : Math.min(parts, tasks);
         final AtomicInteger todo = new AtomicInteger();
-        each(workers, w -> {
-            final Counter counter = new Counter(partBits, group == null ? 0 : 2 * k);
+        each((tasks == 1) ? 1 : Math.min(parts, tasks), w -> {
+            final Counter counter = new Counter(restBits, dealt, of, repeated);
             for (int p; (p = todo.getAndIncrement()) < parts;) {
-                counter.mark(dealt, from[p], to[p], repeated);
+                counter.mark(from[p], to[p]);
             }
         });
-        return new Answers(repeated, begin);
+        each(tasks, t -> through(t, (s, kmers) -> kmers.mark(restBits, first, parts, begin[t], repeated, windows[s])));
     }
 
     private interface Task {
@@ -230,108 +195,261 @@ final class RepeatedKmers {
         }
     }
 
-    /** Counts the k-mers of one part after another in a table that grows with the distinct ones. */
+    /** Finds the repeated k-mers of one part after another. */
     private static final class Counter {
 
-        private final int groupShift;       // from this bit on stands the group; 0 = no groups
-        private final long codeMask;
-        private final int partBits;
-        private long[] table = new long[2 * PART];     // code + 1 and its marks, 0 = free slot
+        private final int restBits;
+        private final int[] dealt;
+        private final int[] of;             // the group of every dealt k-mer; null = no groups
+        private final long[] repeated;      // a bit for every dealt k-mer
+        private int[] table = new int[4 * PART];       // number of the first k-mer with a code, from 1; 0 = free slot
+        private int[] kmer = new int[0], its = new int[0];       // the k-mers of a part, dealt once more, and their groups
+        private long[] bit = new long[0];
 
-        Counter(int partBits, int groupShift) {
-            this.partBits = partBits;
-            this.groupShift = groupShift;
-            this.codeMask = (groupShift == 0) ? ~TWICE : (1L << groupShift) - 1;   // a canonical code is never all ones, so +1 fits
+        Counter(int restBits, int[] dealt, int[] of, long[] repeated) {
+            this.restBits = restBits;
+            this.dealt = dealt;
+            this.of = of;
+            this.repeated = repeated;
         }
 
-        /** Sets the bits of {@code repeated} for the k-mers in dealt[from .. to) that stand there at least twice, or in two groups. */
-        void mark(long[] dealt, int from, int to, long[] repeated) {
-            Arrays.fill(table, 0);
+        /** Sets the bits of the k-mers from .. to - 1 that stand there at least twice, or in two groups. */
+        void mark(int from, int to) {
+            final int n = to - from;
+            final int subBits = (n > LARGE) ? 0 : Math.min(Math.min(MOST_DEAL_BITS, restBits), bits(n / PART));
+            if (subBits == 0) {
+                count(dealt, of, from, to, 0, repeated);
+                return;
+            }
+            final int[] next = new int[(1 << subBits) + 1];
+            final int shift = Integer.SIZE - subBits;
+            sizes(from, to, shift, next);
+            for (int p = 1; p < next.length; p++) {
+                next[p] += next[p - 1];
+            }
+            final int[] begin = next.clone(), read = next.clone();
+            if (kmer.length < n) {
+                kmer = new int[n + n / 8];
+                its = new int[of == null ? 0 : kmer.length];
+                bit = new long[(kmer.length >>> 6) + 1];
+            }
+            Arrays.fill(bit, 0, (n >>> 6) + 1, 0);
+            deal(from, to, shift, next);
+            for (int p = 0; p + 1 < begin.length; p++) {
+                count(kmer, its, begin[p], begin[p + 1], subBits, bit);
+            }
+            answer(from, to, shift, read);
+        }
+
+        // Each of these loops is a method of its own, which is compiled sooner than one with all of them.
+
+        private void sizes(int from, int to, int shift, int[] next) {
+            final int[] dealt = this.dealt;
+            for (int j = from; j < to; j++) {
+                next[(dealt[j] >>> shift) + 1]++;
+            }
+        }
+
+        private void deal(int from, int to, int shift, int[] next) {
+            final int[] dealt = this.dealt, of = this.of, kmer = this.kmer, its = this.its;
+            for (int j = from; j < to; j++) {
+                final int at = next[dealt[j] >>> shift]++;
+                kmer[at] = dealt[j];
+                if (of != null) {
+                    its[at] = of[j];
+                }
+            }
+        }
+
+        /** Takes the bits of the k-mers back to where they were dealt first. */
+        private void answer(int from, int to, int shift, int[] read) {
+            final int[] dealt = this.dealt;
+            final long[] bit = this.bit, repeated = this.repeated;
+            for (int j = from; j < to; j++) {
+                final int at = read[dealt[j] >>> shift]++;
+                repeated[j >>> 6] |= (bit[at >>> 6] >>> at & 1) << j;
+            }
+        }
+
+        /** The same for the k-mers from .. to - 1 of x, which have {@code common} more bits in common. */
+        private void count(int[] x, int[] group, int from, int to, int common, long[] bit) {
+            int mask = 4 * PART - 1;
+            int[] t = table;
+            Arrays.fill(t, 0, mask + 1, 0);
             int distinct = 0;
             for (int j = from; j < to; j++) {
-                final long stored = dealt[j] + 1;
-                final int i = find(stored);
-                final long at = table[i];
-                if (at == 0) {
-                    table[i] = stored;
-                    if (++distinct > table.length / 2) {
-                        grow();
+                final int code = x[j];
+                int i = (code << common) >>> Integer.numberOfLeadingZeros(mask);
+                int other;
+                while ((other = t[i]) != 0 && x[from + other - 1] != code) {
+                    i = (i + 1) & mask;
+                }
+                if (other == 0) {
+                    t[i] = j - from + 1;
+                    if (++distinct > mask >>> 1) {
+                        mask = 2 * mask + 1;
+                        t = grown(x, from, common, mask);
                     }
-                } else if (groupShift == 0 || (at & TWICE) == 0 && at != stored) {
-                    table[i] = at | TWICE;
+                    continue;
+                }
+                final int first = from + other - 1;
+                if (of == null || group[first] != group[j]) {
+                    bit[first >>> 6] |= 1L << first;
+                    bit[j >>> 6] |= 1L << j;
                 }
             }
+            if (of == null) {
+                return;
+            }
+            // the first one tells whether the k-mer is in two groups
             for (int j = from; j < to; j++) {
-                if ((table[find(dealt[j] + 1)] & TWICE) != 0) {
-                    repeated[j >>> 6] |= 1L << j;
+                int i = (x[j] << common) >>> Integer.numberOfLeadingZeros(mask);
+                while (x[from + t[i] - 1] != x[j]) {
+                    i = (i + 1) & mask;
                 }
+                final int first = from + t[i] - 1;
+                bit[j >>> 6] |= (bit[first >>> 6] >>> first & 1) << j;
             }
         }
 
-        /** The slot with the code of {@code stored}, or the free one where it belongs. */
-        private int find(long stored) {
-            final long[] t = table;
-            final int mask = t.length - 1;
-            int i = slot(((stored & codeMask) - 1) * GOLDEN, partBits, mask);
-            for (long at; (at = t[i]) != 0 && ((at ^ stored) & codeMask) != 0;) {
-                i = (i + 1) & mask;
+        /** Makes the table twice as long. */
+        private int[] grown(int[] x, int from, int common, int mask) {
+            final int[] old = Arrays.copyOf(table, mask / 2 + 1);
+            if (table.length <= mask) {
+                table = new int[mask + 1];
+            } else {
+                Arrays.fill(table, 0, mask + 1, 0);
             }
-            return i;
-        }
-
-        private void grow() {
-            final long[] old = table;
-            table = new long[2 * old.length];
-            for (long at : old) {
-                if (at != 0) {
-                    table[find(at)] = at;
+            for (int other : old) {
+                if (other != 0) {
+                    int i = (x[from + other - 1] << common) >>> Integer.numberOfLeadingZeros(mask);
+                    while (table[i] != 0) {
+                        i = (i + 1) & mask;
+                    }
+                    table[i] = other;
                 }
             }
+            return table;
         }
     }
 
     // ---------- The k-mers of a sequence ----------
 
     /**
-     * The code of the last k bases and of their reverse complement, rolled along base by
-     * base. {@code Tables.dx2} codes a=0, t=1, c=2, g=3, so the complement of a base is
-     * {@code b ^ 1}. A palindromic k-mer (even k only) stands on both strands at the same
-     * place and so counts twice.
+     * The k-mers of a stretch of a sequence, some at a time, without those that have a gap. The codes of
+     * the last k bases and of their reverse complement are rolled along base by base. {@code Tables.dx2}
+     * codes a=0, t=1, c=2, g=3, so the complement of a base is {@code b ^ 1}. A palindromic k-mer
+     * (even k only) stands on both strands at the same place, and so is there twice.
      */
-    static final class Roller {
+    private static final class Kmers {
 
-        private final int k, top;
-        private final long mask;
+        /** Bases that are read at a time. */
+        private static final int BATCH = 1 << 10;
+
+        private final int k;
+        private final byte[] letters = new byte[BATCH];
+        private final long[] hash = new long[2 * BATCH + 1];     // of the canonical k-mers
+        private final int[] window = new int[2 * BATCH + 1];     // where they start
+        private int n;
+        private String seq;
+        private int at, end;
         private long forward, reverse;
-        private int valid;                 // bases without a gap that end here, at most k
+        private int gap;                                         // the last base that is none, or the one before the first
 
-        Roller(int k) {
+        Kmers(int k) {
             this.k = k;
-            this.top = 2 * (k - 1);
-            this.mask = (1L << (2 * k)) - 1;
         }
 
-        /** Takes the next base; true when the last k bases have no gap among them. */
-        boolean add(char base) {
-            final byte b = Tables.dx2[base];
-            if (b == 4) {
-                valid = 0;
+        void start(String seq, int from, int to) {
+            this.seq = seq;
+            at = from;
+            end = to;
+            gap = from - 1;
+        }
+
+        /** Takes the next bases; false when there are no more. */
+        @SuppressWarnings("deprecation")                         // getBytes: one byte of every letter, and quick
+        boolean next() {
+            final int from = at, many = Math.min(BATCH, end - at);
+            if (many <= 0) {
                 return false;
             }
-            forward = ((forward << 2) | b) & mask;
-            reverse = (reverse >>> 2) | ((long) (b ^ 1) << top);
-            if (valid < k) {
-                valid++;
+            seq.getBytes(from, from + many, letters, 0);
+            final byte[] letters = this.letters, base = Tables.dx2;
+            final long[] hash = this.hash;
+            final int[] window = this.window;
+            final int k = this.k, top = 2 * (k - 1);
+            final long mask = (1L << (2 * k)) - 1;
+            long forward = this.forward, reverse = this.reverse;
+            int gap = this.gap, n = 0;
+            for (int j = 0; j < many; j++) {
+                final int b = base[letters[j]], i = from + j;
+                gap = (b > 3) ? i : gap;
+                forward = ((forward << 2) | (b & 3)) & mask;
+                reverse = (reverse >>> 2) | ((long) (b & 3 ^ 1) << top);
+                hash[n] = (Math.min(forward, reverse) * GOLDEN) & mask;
+                window[n] = i - k + 1;
+                n += (gap + k - 1 - i) >>> 31;                   // 1 if there is no gap in it
+                if (forward == reverse && i - gap >= k) {
+                    hash[n] = hash[n - 1];
+                    window[n] = window[n - 1];
+                    n++;
+                }
             }
-            return valid == k;
+            this.forward = forward;
+            this.reverse = reverse;
+            this.gap = gap;
+            this.n = n;
+            at = from + many;
+            return true;
         }
 
-        long canonical() {
-            return Math.min(forward, reverse);
+        /** Counts the k-mers of every part. */
+        void count(int restBits, int[] size) {
+            final long[] hash = this.hash;
+            for (int x = 0, n = this.n; x < n; x++) {
+                size[(int) (hash[x] >>> restBits)]++;
+            }
         }
 
-        boolean palindrome() {
-            return forward == reverse;
+        /**
+         * Deals the k-mers of the parts from {@code first} on. What the part does not tell of the hash is put into the
+         * top bits. A k-mer waits in the line of its part until that is full, as most parts are not in the cache.
+         */
+        void deal(int restBits, int first, int parts, int[] next, int[] line, int[] waiting, int[] dealt, int[] of, int group) {
+            final long[] hash = this.hash;
+            for (int x = 0, n = this.n; x < n; x++) {
+                final int p = (int) (hash[x] >>> restBits) - first;
+                if (p < 0 || p >= parts) {
+                    continue;
+                }
+                final int w = waiting[p];
+                line[p * LINE + w] = (int) (hash[x] << (Integer.SIZE - restBits));
+                if (of != null) {
+                    of[next[p] + w] = group;
+                }
+                if (w + 1 < LINE) {
+                    waiting[p] = w + 1;
+                } else {
+                    System.arraycopy(line, p * LINE, dealt, next[p], LINE);
+                    next[p] += LINE;
+                    waiting[p] = 0;
+                }
+            }
+        }
+
+        /** Marks the windows of the repeated k-mers, whose bits come in the order in which they were dealt. */
+        void mark(int restBits, int first, int parts, int[] next, long[] repeated, long[] marked) {
+            final long[] hash = this.hash;
+            final int[] window = this.window;
+            for (int x = 0, n = this.n; x < n; x++) {
+                final int p = (int) (hash[x] >>> restBits) - first;
+                if (p < 0 || p >= parts) {
+                    continue;
+                }
+                final int at = next[p]++;
+                marked[window[x] >>> 6] |= (repeated[at >>> 6] >>> at & 1) << window[x];
+            }
         }
     }
 }

@@ -1,5 +1,6 @@
 import java.util.Arrays;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
 /**
@@ -23,15 +24,11 @@ public class MaskingSequence implements RepeatMasker {
     private long repeatsLen = 0;
     private final int[] group;
 
-    /**
-     * A position must be covered by more than this many repeated k-mers before
-     * it is counted as a "high-coverage" base that anchors a repeat block. (Every
-     * window with a repeated k-mer counts 2, one for the k-mer on each strand.)
-     */
-    private static final int HIGH_COV_THRESHOLD = 1;
-
     /** Bases that one task goes through; a multiple of 64. */
     private static final int STRETCH = 1 << 17;
+
+    /** Bases of it that are looked at by one call of a method, which is soon compiled then. */
+    private static final int BATCH = 1 << 10;
 
     // ── Public API ──────────────────────────────────────────────────────────
     public MaskingSequence() {
@@ -59,7 +56,13 @@ public class MaskingSequence implements RepeatMasker {
      */
     @Override
     public int[] mask(String seq, int[] str, int kmer, int minLenSeq, int gap) {
-        return blocks(new String[]{seq}, new int[][]{str}, kmer, minLenSeq, gap)[0];
+        return mask(seq, () -> str, kmer, minLenSeq, gap);
+    }
+
+    /** The same; {@code str} is asked once the k-mers are counted. */
+    @Override
+    public int[] mask(String seq, Supplier<int[]> str, int kmer, int minLenSeq, int gap) {
+        return blocks(new String[]{seq}, () -> new int[][]{str.get()}, kmer, minLenSeq, gap)[0];
     }
 
     /**
@@ -88,7 +91,7 @@ public class MaskingSequence implements RepeatMasker {
      */
     @Override
     public long[] maskCombined(String[] seqs, int[][] str, int kmer, int minLenSeq, int gap) {
-        final int[][] local = blocks(seqs, str, kmer, minLenSeq, gap);
+        final int[][] local = blocks(seqs, () -> str, kmer, minLenSeq, gap);
         final long[] result = new long[Arrays.stream(local).mapToInt(u -> u.length).sum()];
         int p = 0;
         long off = 0;
@@ -113,7 +116,7 @@ public class MaskingSequence implements RepeatMasker {
     }
 
     /** The blocks of every sequence, in its own coordinates. */
-    private int[][] blocks(String[] seqs, int[][] str, int kmer, int minLenSeq, int gap) {
+    private int[][] blocks(String[] seqs, Supplier<int[][]> strs, int kmer, int minLenSeq, int gap) {
         /*
          * Half-kmer sensitivity: blocks whose internal high-coverage span exceeds
          * kmer/2-1 are kept. This prevents very-short spurious repeats at the
@@ -121,6 +124,7 @@ public class MaskingSequence implements RepeatMasker {
          */
         final int top = kmer / 2 - 1;
         final long[][] windows = RepeatedKmers.windows(seqs, group, kmer);
+        final int[][] str = strs.get();
         final LongAdder gaps = new LongAdder();
         final int[][] result = new int[seqs.length][];
         IntStream.range(0, seqs.length).parallel().forEach(c
@@ -139,15 +143,27 @@ public class MaskingSequence implements RepeatMasker {
     }
 
     /** Number of gaps and ambiguous bases. */
+    @SuppressWarnings("deprecation")               // getBytes: one byte of every letter, and quick
     private static long gaps(String seq) {
         final int len = seq.length();
         return IntStream.range(0, (len + STRETCH - 1) / STRETCH).parallel().mapToLong(t -> {
-            int n = 0;
-            for (int i = t * STRETCH, to = Math.min(len, i + STRETCH); i < to; i++) {
-                n += (Tables.dx2[seq.charAt(i)] == 4) ? 1 : 0;
+            final byte[] letters = new byte[BATCH];
+            long n = 0;
+            for (int i = t * STRETCH, to = (int) Math.min(len, (t + 1L) * STRETCH); i < to; i += BATCH) {
+                final int many = Math.min(BATCH, to - i);
+                seq.getBytes(i, i + many, letters, 0);
+                n += gaps(letters, many);
             }
             return n;
         }).sum();
+    }
+
+    private static int gaps(byte[] letters, int many) {
+        int n = 0;
+        for (int i = 0; i < many; i++) {
+            n += Tables.dx2[letters[i]] >>> 2;     // 4 for a gap, and 0 to 3 for the bases
+        }
+        return n;
     }
 
     // ── Block building ─────────────────────────────────────────────
@@ -155,8 +171,8 @@ public class MaskingSequence implements RepeatMasker {
      * Converts the repeated windows into a list of repeat blocks.
      *
      * The coverage of a base is 2 for every repeated window over it, one for the
-     * k-mer on each strand; SSR-masked bases have none. A run of positions is
-     * candidate if its coverage exceeds HIGH_COV_THRESHOLD. The
+     * k-mer on each strand; SSR-masked bases have none. A run of covered positions is
+     * a candidate. The
      * run is retained only when at least 2 positions exceed {@code top} (the
      * half-kmer threshold), which guards against very short spurious signals.
      * Coverage reaches the last base of the last repeated k-mer, so a run ends
@@ -174,7 +190,7 @@ public class MaskingSequence implements RepeatMasker {
             firstStr[t] = s;
         }
         final int[][] runs = new int[parts][];
-        IntStream.range(0, parts).parallel().forEach(t -> runs[t] = runs(windows, str, firstStr[t], len, kmer, top,
+        IntStream.range(0, parts).parallel().forEach(t -> runs[t] = runs(windows, str, firstStr[t], kmer, top,
                 t * STRETCH, (int) Math.min(len, (t + 1L) * STRETCH)));
 
         int[] blocks = new int[64];                // first and last base of every block
@@ -220,52 +236,79 @@ public class MaskingSequence implements RepeatMasker {
 
     /**
      * The candidate runs within the bases {@code from .. to - 1}: first base, base behind the last
-     * one, and number of positions above {@code top}. {@code from} is a multiple of 64.
+     * one, and number of positions above {@code top}, 2 standing for any more. {@code from} is a multiple of 64.
+     * The bases are taken 64 at a time, a bit for each.
      *
      * @param s the STR at or after {@code from} is {@code str[s] .. str[s] + str[s + 1] - 1}
      */
-    private static int[] runs(long[] windows, int[] str, int s, int len, int kmer, int top, int from, int to) {
-        final long over = (1L << kmer) - 1;        // the windows that start at the last k bases
+    private static int[] runs(long[] windows, int[] str, int s, int kmer, int top, int from, int to) {
         int[] runs = new int[96];
         int n = 0;
-        long recent = 0;                           // bit j: the window that starts j bases back is repeated
-        for (int i = Math.max(0, from - kmer + 1); i < from; i++) {
-            recent = (recent << 1) | (windows[i >>> 6] >>> i & 1);
-        }
-        int start = -1, high = 0;                  // of the current run
-        int strStart = (s < str.length) ? str[s] : len, strEnd = (s < str.length) ? str[s] + str[s + 1] : len;
-        for (int i = from; i <= to; i++) {
-            if (recent == 0 && start < 0 && (i & 63) == 0) {
-                while (i + 64 <= to && windows[i >>> 6] == 0) {
-                    i += 64;
+        int start = -1;                            // of the run at hand
+        long before = (from > 0) ? windows[(from >>> 6) - 1] : 0;
+        for (int i = from; i < to; i += 64) {
+            final long here = windows[i >>> 6];
+            long covered = ((before | here) == 0) ? 0 : covered(before, here, kmer);
+            before = here;
+            for (; s < str.length && str[s] - i < 64; s += 2) {
+                final int first = Math.max(0, str[s] - i), behind = str[s] + str[s + 1] - i;
+                if (behind > first) {
+                    covered &= ~(-1L << first & -1L >>> Math.max(0, 64 - behind));
+                }
+                if (behind > 64) {
+                    break;                         // it goes on in the next word
                 }
             }
-            int coverage = 0;
-            if (i < to) {
-                recent = ((recent << 1) | (windows[i >>> 6] >>> i & 1)) & over;
-                while (i >= strEnd) {
-                    s += 2;
-                    strStart = (s < str.length) ? str[s] : len;
-                    strEnd = (s < str.length) ? str[s] + str[s + 1] : len;
-                }
-                coverage = (i < strStart) ? 2 * Long.bitCount(recent) : 0;
-            }
-            if (coverage > HIGH_COV_THRESHOLD) {
+            // from one end of a run to the next, in the order of the bases
+            for (long ends = covered ^ (covered << 1 | (start >= 0 ? 1 : 0)); ends != 0; ends &= ends - 1) {
+                final int at = i + Long.numberOfTrailingZeros(ends);
                 if (start < 0) {
-                    start = i;
-                    high = 0;
+                    start = at;
+                    continue;
                 }
-                high += (coverage > top) ? 1 : 0;
-            } else if (start >= 0) {
+                n = add(runs, n, start, at, high(windows, start, at, kmer, top));
+                start = -1;
                 if (n == runs.length) {
                     runs = Arrays.copyOf(runs, 2 * n);
                 }
-                runs[n++] = start;
-                runs[n++] = i;
-                runs[n++] = high;
-                start = -1;
             }
         }
+        if (start >= 0) {
+            n = add(runs, n, start, to, high(windows, start, to, kmer, top));
+        }
         return Arrays.copyOf(runs, n);
+    }
+
+    private static int add(int[] runs, int n, int start, int end, int high) {
+        runs[n] = start;
+        runs[n + 1] = end;
+        runs[n + 2] = high;
+        return n + 3;
+    }
+
+    /** The bases of a word that lie in a window of k bases that starts in it or in the word before. */
+    private static long covered(long before, long here, int k) {
+        int reach = 1;                             // a bit stands for the bases behind its window start, so many
+        while (reach < k) {
+            final int step = Math.min(reach, k - reach);
+            here |= here << step | before >>> 64 - step;
+            before |= before << step;
+            reach += step;
+        }
+        return here;
+    }
+
+    /** How many bases {@code from .. to - 1} have a coverage above {@code top}: 0, 1, or 2 for any more. */
+    private static int high(long[] windows, int from, int to, int k, int top) {
+        long recent = 0;                           // bit j: the window that starts j bases back is repeated
+        for (int i = Math.max(0, from - k + 1); i < from; i++) {
+            recent = (recent << 1) | (windows[i >>> 6] >>> i & 1);
+        }
+        int high = 0;
+        for (int i = from; i < to && high < 2; i++) {
+            recent = ((recent << 1) | (windows[i >>> 6] >>> i & 1)) & (1L << k) - 1;
+            high += (2 * Long.bitCount(recent) > top) ? 1 : 0;
+        }
+        return high;
     }
 }

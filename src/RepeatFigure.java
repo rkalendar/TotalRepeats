@@ -2,6 +2,7 @@ import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.Graphics2D;
+import java.awt.Rectangle;
 import java.awt.image.BufferedImage;
 import java.io.BufferedWriter;
 import java.io.File;
@@ -38,8 +39,10 @@ final class RepeatFigure {
     private static final int MIN_IMAGE_WIDTH = 4000;
     private static final int MIN_IMAGE_HEIGHT = 100;
     private static final int STEP_PADDING = 20;
-    /** Pixels above and below its position that a cluster row may cover, generously. */
-    private static final int ROW_REACH = 40;
+    /** Pixels to all sides of its position that a line may cover, and above and below it a number, generously. */
+    private static final int LINE_REACH = 16;
+    /** Pixels behind a line that the number of its family may cover, generously. */
+    private static final int LABEL_REACH = 100;
 
     /** The row of all blocks together, below the scale and the names. */
     private static final int OVERVIEW_Y = 60;
@@ -440,12 +443,17 @@ final class RepeatFigure {
     private void SaveImage(String pngfile, int k, int n, int l, int b, int z, int width, int height, float dotSize, int[] seqslen) throws IOException {
         final int DPI = 1200;
         final double inchToMeter = 0.0254;
-        double nucleotidesPerPixel = (double) width / l;
+        PngWriter.write(width + 100, height + 200, (int) (DPI / inchToMeter), new File(pngfile), painter(k, n, l, b, z, width, dotSize, seqslen),
+                Color.WHITE, Color.BLACK, STR_COLOR, Color.BLUE, Color.RED, OVERVIEW_COLOR);
+    }
 
-        PngWriter.write(width + 100, height + 200, (int) (DPI / inchToMeter), new File(pngfile), new PngWriter.Painter() {
+    /** Draws any part of the figure; {@code b} and {@code z} are the number of the families shown and the rows from one to the next. */
+    PngWriter.Painter painter(int k, int n, int l, int b, int z, int width, float dotSize, int[] seqslen) {
+        final double nucleotidesPerPixel = (double) width / l;
+        return new PngWriter.Painter() {
             @Override
             public boolean blank(int top, int bottom) {
-                boolean blank = !reaches(OVERVIEW_Y, top, bottom);
+                boolean blank = top >= OVERVIEW_Y + LINE_REACH;
                 for (int i = 0; blank && i < b; i++) {
                     blank = bb.get(i).length < 2 || !reaches(clusterRowY(i, z), top, bottom);
                 }
@@ -453,16 +461,16 @@ final class RepeatFigure {
             }
 
             @Override
-            public void paint(Graphics2D g2d, int top, int bottom) {
+            public void paint(Graphics2D g2d, int left, int top, int right, int bottom) {
                 g2d.setStroke(new BasicStroke(dotSize));
                 g2d.setColor(Color.WHITE);
-                g2d.fillRect(0, top, width + 100, bottom - top);
-                if (reaches(OVERVIEW_Y, top, bottom)) {
+                g2d.fillRect(left, top, right - left, bottom - top);
+                if (top < OVERVIEW_Y + LINE_REACH) {
                     drawTop(g2d, k, n, l, width, nucleotidesPerPixel, seqslen);
                 }
-                drawClusters(g2d, b, z, nucleotidesPerPixel, top, bottom);
+                drawClusters(g2d, b, z, nucleotidesPerPixel, new Rectangle(left, top, right - left, bottom - top));
             }
-        }, Color.WHITE, Color.BLACK, STR_COLOR, Color.BLUE, Color.RED, OVERVIEW_COLOR);
+        };
     }
 
     /** The scale and the names, all of it above the row of all blocks. */
@@ -551,14 +559,23 @@ final class RepeatFigure {
      * a line is at most 20 pixels thick and a label stands on {@code y} in 13-point type.
      */
     private static boolean reaches(int y, int top, int bottom) {
-        return y + ROW_REACH >= top && y - ROW_REACH < bottom;
+        return y + LINE_REACH >= top && y - LINE_REACH < bottom;
     }
 
     /**
-     * Draws the cluster rows that reach into the image rows {@code [top, bottom)}. The
+     * Whether a line between {@code x1} and {@code x2}, or the number behind it, can touch
+     * the columns {@code [left, right)}: the number, of three digits, begins 10 pixels behind the line.
+     */
+    private static boolean crosses(int x1, int x2, int left, int right) {
+        return x2 + LABEL_REACH >= left && x1 - LINE_REACH < right;
+    }
+
+    /**
+     * Draws what reaches into the tile {@code t} of the cluster rows. The
      * order of drawing stays that of the whole figure, so overlaps come out the same.
      */
-    private void drawClusters(Graphics2D g2d, int b, int z, double w1, int top, int bottom) {
+    private void drawClusters(Graphics2D g2d, int b, int z, double w1, Rectangle t) {
+        final int top = t.y, bottom = t.y + t.height, left = t.x, right = t.x + t.width;
         g2d.setFont(LABEL_FONT);
         for (int i = 0; i < b; i++) {
             int[] z7 = bb.get(i);
@@ -567,8 +584,10 @@ final class RepeatFigure {
             for (int j = 0; reaches(OVERVIEW_Y, top, bottom) && j < z7.length - 1; j += 2) {
                 int x1 = 50 + (int) (z7[j] * w1);
                 int x2 = (z7[j + 1] > 0) ? 50 + (int) ((z7[j] + z7[j + 1]) * w1) : 50 + (int) ((z7[j] - z7[j + 1]) * w1);
-                g2d.setColor(OVERVIEW_COLOR);
-                g2d.drawLine(x1, OVERVIEW_Y, x2, OVERVIEW_Y); // draw dark gray line (x1, y, x2, y)
+                if (crosses(x1, x2, left, right)) {
+                    g2d.setColor(OVERVIEW_COLOR);
+                    g2d.drawLine(x1, OVERVIEW_Y, x2, OVERVIEW_Y); // draw dark gray line (x1, y, x2, y)
+                }
             }
 
             int y = clusterRowY(i, z);
@@ -578,14 +597,11 @@ final class RepeatFigure {
 
             for (int j = 0; j < z7.length - 1; j += 2) {
                 int x1 = 50 + (int) (z7[j] * w1);
-                int x2 = 50;
-                if (z7[j + 1] > 0) {
-                    x2 = x2 + (int) ((z7[j] + z7[j + 1]) * w1);
-                    g2d.setColor(i == 0 ? STR_COLOR : Color.BLUE);
-                } else {
-                    x2 = x2 + (int) ((z7[j] - z7[j + 1]) * w1);
-                    g2d.setColor(Color.RED);
+                int x2 = 50 + (int) ((z7[j] + Math.abs(z7[j + 1])) * w1);
+                if (!crosses(x1, x2, left, right)) {
+                    continue;
                 }
+                g2d.setColor(z7[j + 1] <= 0 ? Color.RED : i == 0 ? STR_COLOR : Color.BLUE);
                 g2d.drawLine(x1, y, x2, y); // draw blue line
                 if (i > 1) {
                     g2d.drawString(String.valueOf(i + 1), x2 + 10, y);

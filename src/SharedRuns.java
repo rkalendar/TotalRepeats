@@ -20,6 +20,8 @@ final class SharedRuns {
     private static final int MAX_PLACES = 64;
     /** Up to so many diagonals, k-mers are put on them as they are found; the table then still fits a processor cache. */
     private static final int MAX_AT_ONCE = 1 << 17;
+    /** With so many places of each k-mer a tandem array is compared first, see {@link #onDiagonals}. */
+    private static final int FEW_PLACES = 4;
     /** Letters of a query that are read at a time. */
     private static final int STRETCH = 64;
 
@@ -119,24 +121,27 @@ final class SharedRuns {
      * bases of it. They may if they are close enough to each other to be on one diagonal.
      */
     static boolean possible(int parts, int positions, int k, int bases) {
-        final int length = partLength(positions);
-        int covered = 0, first = -1, last = -1;
-        for (int left = parts; left != 0; left &= left - 1) {
-            final int part = Integer.numberOfTrailingZeros(left);
-            if (first < 0) {
-                first = part;
-            } else if ((part - last - 1) * length + 1 > MAX_GAP) {
-                covered += (last - first + 1) * length - 1 + k;
-                first = part;
-            }
-            last = part;
-        }
-        return first >= 0 && covered + (last - first + 1) * length - 1 + k >= bases;
+        // Parts with at most so many others between them may hold k-mers that are close enough. The parts
+        // between are filled: every part is spread over those behind it, and what was spread is taken back.
+        // No branch depends on the parts here: nearly every pair of blocks has others.
+        final int length = partLength(positions), between = Math.min(KmerIndex.PARTS - 1, (MAX_GAP - 1) / length);
+        final int a = Math.min(1, between), b = Math.min(2, between - a), c = Math.min(4, between - a - b), d = between - a - b - c;
+        int wide = parts;
+        wide |= wide << a;
+        wide |= wide << b;
+        wide |= wide << c;
+        wide |= wide << d;
+        wide &= wide >>> a;
+        wide &= wide >>> b;
+        wide &= wide >>> c;
+        wide &= wide >>> d;
+        final int groups = Integer.bitCount(wide & ~(wide << 1));
+        return parts != 0 && Integer.bitCount(wide) * length + groups * (k - 1) >= bases;
     }
 
     /** Bases of {@code query}, given in the orientation of the container, that lie in shared runs. */
     int covered(String query) {
-        return covered(query, 0, query.length(), false, 1, false);
+        return covered(query, 0, query.length(), false, KmerIndex.ALL_PARTS, 1, false);
     }
 
     /** Whether at least {@code bases} of the query lie in shared runs; stops as soon as that is certain. */
@@ -146,7 +151,15 @@ final class SharedRuns {
 
     /** {@link #covers(String, int)} for a part of a text, or for its reverse complement. */
     boolean covers(String text, int from, int length, boolean reverse, int bases) {
-        return covered(text, from, length, reverse, bases, true) >= bases;
+        return covers(text, from, length, reverse, KmerIndex.ALL_PARTS, bases);
+    }
+
+    /**
+     * The same when it is known where the query has k-mers of the container: only in these parts, a bit for each.
+     * They are the parts of the text as it stands, also when its reverse complement is the query.
+     */
+    boolean covers(String text, int from, int length, boolean reverse, int parts, int bases) {
+        return covered(text, from, length, reverse, parts, bases, true) >= bases;
     }
 
     /**
@@ -154,20 +167,18 @@ final class SharedRuns {
      * rest of the query is too short, or the k-mers stand too far apart to cover {@code enough}
      * bases even if they all were on one diagonal. For a container with very many diagonals the
      * k-mers are first looked up without their places, which are compared only after that test.
+     * The parts of the query that have no k-mer of the container are not read.
      *
      * @param decide stop once {@code enough} bases are covered, or can no longer be. The bases
      *               returned then are at least, or fewer than, {@code enough} as well.
      */
     @SuppressWarnings("deprecation")                          // getBytes: one byte of every letter, and quick
-    private int covered(String text, int offset, int length, boolean reverse, int enough, boolean decide) {
+    private int covered(String text, int offset, int length, boolean reverse, int parts, int enough, boolean decide) {
         final int positions = length - k + 1;
-        if (positions <= 0) {
+        if (positions <= 0 || parts == 0) {
             return 0;
         }
         final Scratch scratch = Scratch.OWN.get();
-        final byte[] base = reverse ? REVERSE : FORWARD;
-        final long[] filter = this.filter;
-        final long mask = (1L << (2 * k)) - 1;
         final long[] some = scratch.some;                        // k-mers of a stretch that pass the filter
         final int[] where = scratch.where;
         int[] at = scratch.at, number = scratch.number;          // the k-mers that the container has
@@ -181,35 +192,42 @@ final class SharedRuns {
         }
         int first = -1, last = -1;                               // of the hits that stand close enough for one run
         int closed = 0;                                          // bases of the earlier groups of such hits
-        long code = 0;
-        int gap = -1;                                            // the last letter that is no base
-        for (int e = 0; e < length;) {
-            final int i0 = e - k + 1;
-            if (decide && i0 > 0) {
-                final int most = (first >= 0 && i0 - last <= MAX_GAP) ? closed + length - first
-                        : closed + span(first, last) + length - i0;
+        // The parts in the order of the query. The last ones are shorter, or the first ones of a reverse complement.
+        final int partLength = partLength(positions), shift0 = reverse ? positions - KmerIndex.PARTS * partLength : 0;
+        int left = reverse ? Integer.reverse(parts) >>> Integer.SIZE - KmerIndex.PARTS : parts;
+        final int reach = Math.min(positions, shift0 + (Integer.SIZE - Integer.numberOfLeadingZeros(left)) * partLength) + k - 1;
+        int stop = 0;                                            // the letters before it are to be read
+        scratch.gap = -1;
+        for (int e = 0;;) {
+            if (e >= stop) {
+                if (left == 0) {
+                    break;
+                }
+                final int part = Integer.numberOfTrailingZeros(left);
+                final int behind = part + Integer.numberOfTrailingZeros(~(left >>> part));
+                left &= -1 << behind;
+                stop = Math.min(positions, shift0 + behind * partLength) + k - 1;
+                if (shift0 + part * partLength > e) {
+                    e = shift0 + part * partLength;
+                    scratch.gap = e - 1;
+                }
+            }
+            if (decide) {
+                final int i0 = Math.max(scratch.gap + 1, e - k + 1);     // the next k-mer is here or later
+                final int most = (first >= 0 && i0 - last <= MAX_GAP) ? closed + reach - first
+                        : closed + span(first, last) + reach - i0;
                 if (most < enough) {
                     return 0;
                 }
-                if (atOnce && Cover.isDecided(cover.covered, i0, length, enough, k)) {
+                if (atOnce && Cover.isDecided(cover.covered, i0, reach, enough, k)) {
                     return cover.covered;
                 }
             }
-            final byte[] letters = scratch.letters;
-            final int n = Math.min(STRETCH, length - e);
+            final int n = Math.min(STRETCH, stop - e);
             final int p = reverse ? offset + length - e - n : offset + e;
-            text.getBytes(p, p + n, letters, 0);
-            int passed = 0;
-            // No branch depends on the sequence here: whether a k-mer passes cannot be predicted.
-            for (int j = 0; j < n; j++, e++) {
-                final int b = base[letters[reverse ? n - 1 - j : j] & 0xff];
-                gap = (b < 0) ? e : gap;
-                code = ((code << 2) | (b & 3)) & mask;
-                final int bit = (int) (code * GOLDEN >>> filterShift);
-                some[passed] = code;
-                where[passed] = e - k + 1;
-                passed += (int) (filter[bit >>> 6] >>> bit) & ((gap + k - 1 - e) >>> 31);
-            }
+            text.getBytes(p, p + n, scratch.letters, 0);
+            final int passed = passing(scratch, e, n, reverse);
+            e += n;
             if (hits + passed > at.length) {
                 at = scratch.at = Arrays.copyOf(at, 2 * at.length);
                 number = scratch.number = Arrays.copyOf(number, 2 * number.length);
@@ -234,7 +252,7 @@ final class SharedRuns {
                 places += from[m + 1] - from[m];
             }
             if (atOnce) {
-                cover.add(this, at, number, hits, length, enough, true);
+                cover.add(this, at, number, hits, MAX_PLACES, reach, enough, true);
                 hits = 0;
             }
         }
@@ -244,7 +262,40 @@ final class SharedRuns {
         if (closed + span(first, last) < enough) {
             return 0;
         }
-        return onDiagonals(scratch, hits, places, positions, length, enough, decide);
+        return onDiagonals(scratch, hits, places, positions, reach, enough, decide);
+    }
+
+    /**
+     * Goes through the next {@code n} letters of a query, the first of which is letter {@code e}, and
+     * lists the k-mers that end there and pass the filter.
+     *
+     * <p>This is a method of its own for the sake of short sequences. Java compiles {@link #covered(String,
+     * int, int, boolean, int, int, boolean)} several times, as queries of a new kind come, and ran this loop
+     * interpreted meanwhile; alone it is compiled soon and once.
+     *
+     * @return how many passed
+     */
+    private int passing(Scratch scratch, int e, int n, boolean reverse) {
+        final byte[] base = reverse ? REVERSE : FORWARD, letters = scratch.letters;
+        final long[] filter = this.filter, some = scratch.some;
+        final int[] where = scratch.where;
+        final int k = this.k, filterShift = this.filterShift, step = reverse ? -1 : 1;
+        final long mask = (1L << (2 * k)) - 1;
+        long code = scratch.code;
+        int gap = scratch.gap, passed = 0;
+        // No branch depends on the sequence here: whether a k-mer passes cannot be predicted.
+        for (int j = reverse ? n - 1 : 0, end = e + n; e < end; e++, j += step) {
+            final int b = base[letters[j] & 0xff];
+            gap = (b < 0) ? e : gap;
+            code = ((code << 2) | (b & 3)) & mask;
+            final int bit = (int) (code * GOLDEN >>> filterShift);
+            some[passed] = code;
+            where[passed] = e - k + 1;
+            passed += (int) (filter[bit >>> 6] >>> bit) & ((gap + k - 1 - e) >>> 31);
+        }
+        scratch.code = code;
+        scratch.gap = gap;
+        return passed;
     }
 
     /** Bases from the first to the last k-mer of a group; a lone k-mer may be chance. */
@@ -252,12 +303,25 @@ final class SharedRuns {
         return (last - first >= k / 2) ? last - first + k : 0;
     }
 
-    /** The bases in shared runs, from the k-mers in {@code scratch} and their places. */
-    private int onDiagonals(Scratch scratch, int hits, long places, int positions, int length, int enough, boolean decide) {
+    /**
+     * The bases in shared runs, from the k-mers in {@code scratch} and their places.
+     *
+     * <p>A tandem array has most of its k-mers at very many places, all over a table that is larger than the
+     * cache. The first few places of each are enough for most arrays that belong together: a k-mer and the next
+     * one have them in the same copies of the unit. What these places cover, all of them cover.
+     */
+    private int onDiagonals(Scratch scratch, int hits, long places, int positions, int reach, int enough, boolean decide) {
         final int[] at = scratch.at, number = scratch.number;
         final Cover cover = scratch.cover;
         cover.start(scratch.diagonals(places, this.length + positions), positions);
-        cover.add(this, at, number, hits, length, enough, decide);
+        final boolean fewFirst = decide && places > 2L * FEW_PLACES * hits;
+        if (fewFirst) {
+            cover.add(this, at, number, hits, FEW_PLACES, reach, enough, true);
+        }
+        if (!fewFirst || cover.covered < enough) {
+            cover.start(cover.diagonals, positions);
+            cover.add(this, at, number, hits, MAX_PLACES, reach, enough, decide);
+        }
         scratch.trim();
         return cover.covered;
     }
@@ -281,17 +345,22 @@ final class SharedRuns {
             covered = 0;
         }
 
-        /** Whether enough bases are covered, or can no longer be when the next k-mer is at i or later. */
-        static boolean isDecided(int covered, int i, int length, int enough, int k) {
-            final int reach = MAX_GAP + k / 2;                   // a stretch starts at most this far back
-            return covered >= enough || covered + length - Math.max(0, i - reach) < enough;
+        /**
+         * Whether enough bases are covered, or can no longer be when the next k-mer is at i or later, and
+         * the last one ends before {@code end}.
+         */
+        static boolean isDecided(int covered, int i, int end, int enough, int k) {
+            final int back = MAX_GAP + k / 2;                    // a stretch starts at most this far back
+            return covered >= enough || covered + end - Math.max(0, i - back) < enough;
         }
 
         /**
          * The next k-mers of the query: they are at these places, and have these numbers in the container.
          * All of them are taken in one loop on local variables; with a call for each it was three times slower.
+         *
+         * @param most places of a k-mer that are looked at, the first ones
          */
-        void add(SharedRuns runs, int[] at, int[] number, int hits, int length, int enough, boolean decide) {
+        void add(SharedRuns runs, int[] at, int[] number, int hits, int most, int reach, int enough, boolean decide) {
             final Diagonals diagonals = this.diagonals;
             final int[] from = runs.from, place = runs.place, table = diagonals.runs;
             final int k = runs.k, zero = this.zero, positions = this.positions;
@@ -299,11 +368,11 @@ final class SharedRuns {
             int stretches = this.stretches, covered = this.covered;
             for (int h = 0; h < hits; h++) {
                 final int i = at[h], n = number[h];
-                if (decide && isDecided(covered, i, length, enough, k)) {
+                if (decide && isDecided(covered, i, reach, enough, k)) {
                     break;
                 }
                 int left = i + k;                                // where the stretch that ends here starts
-                for (int t = from[n]; t < from[n + 1]; t++) {
+                for (int t = from[n], stop = Math.min(from[n + 1], t + most); t < stop; t++) {
                     final int d = 2 * diagonals.slot(place[t] - i + positions, zero);
                     final int before = table[d] - zero;          // the k-mer before this one on the diagonal
                     table[d] = zero + i;
@@ -346,6 +415,8 @@ final class SharedRuns {
         final byte[] letters = new byte[STRETCH];
         final long[] some = new long[STRETCH + 1];
         final int[] where = new int[STRETCH + 1];
+        long code;                                               // the last k letters read
+        int gap;                                                 // the last letter that is no base, or is not read
         final Cover cover = new Cover();
         private final Diagonals direct = new Diagonals(), hashed = new Diagonals();
 

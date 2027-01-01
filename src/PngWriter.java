@@ -10,6 +10,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -17,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.IntFunction;
 import java.util.stream.IntStream;
 import java.util.zip.Adler32;
@@ -35,10 +37,12 @@ import java.util.zip.Deflater;
  *
  * <p>The image never exists as a whole. It is drawn in horizontal strips. The strips are
  * independent, each is drawn and compressed by one thread, and the compressed strips are
- * joined in order into one stream. If the image has a colour the caller did not announce,
- * it is drawn twice: once to collect the colours, once to write the pixels. The drawing buffers of all threads together hold about
- * {@link #BUFFER_PIXELS} pixels, so memory does not grow with the size of the figure, and
- * the file does not depend on the order in which the strips were done.
+ * joined in order into one stream. A strip itself is drawn tile by tile, so that the pixels,
+ * four bytes each, stay in the cache of the processor; what is kept of a tile are its pixels
+ * as they are stored, half a byte each in our figures. If the image has a colour the caller
+ * did not announce, it is drawn twice: once to collect the colours, once to write the pixels.
+ * Memory does not grow with the size of the figure, and the file does not depend on the
+ * order in which the strips were done, nor on the tiles.
  *
  * <p>Most strips of the figure of a short sequence are blank. They are neither drawn nor
  * compressed: all blank strips of one size are the same bytes, which are kept for the next.
@@ -49,14 +53,16 @@ final class PngWriter {
     interface Painter {
 
         /**
-         * Called for several strips at a time, from different threads. It must cover every
-         * pixel of the rows: the buffer still holds another strip.
+         * Called for several tiles at a time, from different threads. It must cover every
+         * pixel of the tile: the buffer still holds another one. What it draws elsewhere is lost.
          *
          * @param g      graphics in the coordinates of the whole image
+         * @param left   first column wanted
          * @param top    first row wanted
+         * @param right  column after the last one wanted
          * @param bottom row after the last one wanted
          */
-        void paint(Graphics2D g, int top, int bottom);
+        void paint(Graphics2D g, int left, int top, int right, int bottom);
 
         /** Whether the rows are known to be all alike without drawing them; never of the first row of the image. */
         default boolean blank(int top, int bottom) {
@@ -64,11 +70,43 @@ final class PngWriter {
         }
     }
 
-    /** What is done with the rows [{@code top}, {@code bottom}) of the image, once they are drawn. */
+    /** What is done with the rows [{@code top}, {@code bottom}) of the image. */
     private interface StripTask<T> {
 
-        /** @param px the pixels of the strip, preceded by the row above it when {@code top > 0}; null = all rows are as that one */
-        T run(int[] px, int top, int bottom);
+        /** @param b for the strip, preceded by the row above it when {@code top > 0}; null = all rows are as that one */
+        T run(Buffer b, int top, int bottom);
+    }
+
+    /** What is done with a tile once it is drawn. */
+    private interface TileTask {
+
+        /** @param px its pixels, {@link #stride} in a row; false when the other tiles are not needed any more */
+        boolean run(int[] px, int left, int right);
+    }
+
+    /** What a thread needs for one strip. */
+    private final class Buffer {
+
+        /** A tile, with the row above the strip. */
+        private final BufferedImage image = new BufferedImage(stride, Math.min(h, rows + 1), BufferedImage.TYPE_INT_RGB);
+        /** The rows of the strip as they are stored, with the filter byte. */
+        private byte[] packed = new byte[0];
+
+        /** Draws the rows [{@code first}, {@code bottom}) tile by tile; false when {@code task} stopped it. */
+        boolean draw(int first, int bottom, TileTask task) {
+            final int[] px = ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
+            for (int left = 0; left < w; left += TILE) {
+                final int right = Math.min(w, left + TILE);
+                final Graphics2D g = image.createGraphics();
+                g.translate(-left, -first);
+                painter.paint(g, left, first, right, bottom);
+                g.dispose();
+                if (!task.run(px, left, right)) {
+                    return false;
+                }
+            }
+            return true;
+        }
     }
 
     /** The compressed rows of one strip, with the checksum and the number of the bytes compressed. */
@@ -82,8 +120,10 @@ final class PngWriter {
     private static final Map<Blank, Packed> BLANK = new ConcurrentHashMap<>();
     private static final int MAX_BLANK = 1000;
 
-    /** Size of the drawing buffers of all threads: 64 MB. */
+    /** Pixels of the strips that all threads together are at. */
     private static final int BUFFER_PIXELS = 1 << 24;
+    /** Columns of a tile, a multiple of 8: with the 30 rows of a strip of a long sequence, a quarter of a megabyte. */
+    private static final int TILE = 1 << 11;
     /** Lower strips would cost more than they save: the painter goes through its data for each. */
     private static final int MIN_ROWS = 8;
     private static final int MAX_COLOURS = 256;
@@ -91,20 +131,22 @@ final class PngWriter {
     private static final byte[] SIGNATURE = {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
 
     private final int w, h, rows;                             // rows in a strip
+    private final int stride;                                 // pixels in a row of a tile
     private final Painter painter;
-    /** Drawing buffers not in use; there are never more than threads. */
-    private final Queue<BufferedImage> free = new ConcurrentLinkedQueue<>();
+    /** Buffers not in use; there are never more than threads. */
+    private final Queue<Buffer> free = new ConcurrentLinkedQueue<>();
 
     private PngWriter(int w, int h, int rows, Painter painter) {
         this.w = w;
         this.h = h;
         this.rows = rows;
+        this.stride = Math.min(w, TILE);
         this.painter = painter;
     }
 
     /**
      * @param pixelsPerMeter resolution recorded in the file, for both axes
-     * @param painter        draws the image; called for every strip, and must draw the same each time
+     * @param painter        draws the image; called for every tile, and must draw the same each time
      * @param colours        the colours the image is expected to have, at most 256; others cost time only
      */
     static void write(int w, int h, int pixelsPerMeter, File file, Painter painter, Color... colours)
@@ -169,8 +211,8 @@ final class PngWriter {
     /** All strips compressed, or null when the palette lacks a colour of the image. */
     private List<Packed> packAll(Palette palette) {
         final AtomicBoolean lacking = new AtomicBoolean();
-        List<Packed> strips = forEachStrip((px, top, bottom) -> {
-            Packed s = lacking.get() ? null : pack(px, top, bottom, palette, bits(palette));
+        List<Packed> strips = forEachStrip((b, top, bottom) -> {
+            Packed s = lacking.get() ? null : pack(b, top, bottom, palette, bits(palette));
             if (s == null) {
                 lacking.set(true);
             }
@@ -179,7 +221,10 @@ final class PngWriter {
         return lacking.get() ? null : strips;
     }
 
-    /** Draws the strips on all threads and gives the results of {@code task} from top to bottom. */
+    /**
+     * Draws the strips on all threads and gives the results of {@code task} from top to bottom. The threads
+     * take them one by one: the largest families are all at one end of the figure, and their strips take longest.
+     */
     private <T> List<T> forEachStrip(StripTask<T> task) {
         final IntFunction<T> strip = i -> {
             final int top = i * rows, bottom = Math.min(h, top + rows);
@@ -187,45 +232,38 @@ final class PngWriter {
             if (top > 0 && painter.blank(first, bottom)) {
                 return task.run(null, top, bottom);
             }
-            BufferedImage image = free.poll();
-            if (image == null) {
-                image = new BufferedImage(w, Math.min(h, rows + 1), BufferedImage.TYPE_INT_RGB);
+            Buffer b = free.poll();
+            if (b == null) {
+                b = new Buffer();
             }
-            final int[] px = ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
-            Graphics2D g = image.createGraphics();
-            g.translate(0, -first);
-            painter.paint(g, first, bottom);
-            g.dispose();
-            T result = task.run(px, top, bottom);
-            free.add(image);
+            T result = task.run(b, top, bottom);
+            free.add(b);
             return result;
         };
-        return IntStream.range(0, (h + rows - 1) / rows).parallel().mapToObj(strip).toList();
+        final AtomicReferenceArray<T> results = new AtomicReferenceArray<>((h + rows - 1) / rows);
+        SequencesClustering.forEachInTurn(results.length(), i -> results.setPlain(i, strip.apply(i)));
+        return IntStream.range(0, results.length()).mapToObj(results::getPlain).toList();
     }
 
-    /** Whether the row at {@code at} equals the one above it. */
-    private boolean same(int[] px, int at) {
-        return at >= w && Arrays.equals(px, at, at + w, px, at - w, at);
+    /** Whether the {@code n} pixels at {@code at}, in a row of a tile, equal those above them. */
+    private boolean same(int[] px, int at, int n) {
+        return at >= stride && Arrays.equals(px, at, at + n, px, at - stride, at - stride + n);
     }
 
     /** The colours of a strip; more than 256 leave the palette full. */
-    private Palette colours(int[] px, int top, int bottom) {
+    private Palette colours(Buffer b, int top, int bottom) {
         final Palette p = new Palette();
-        int at = (top > 0) ? w : 0;
-        for (int y = top; px != null && y < bottom; y++, at += w) {
-            if (same(px, at)) {
-                continue;
-            }
-            int last = -1;                                    // no 24-bit colour
-            for (int i = at; i < at + w; i++) {
-                int rgb = px[i] & 0xFFFFFF;
-                if (rgb != last) {
-                    if (p.add(rgb) < 0) {
-                        return p;
+        final int first = Math.max(0, top - 1);
+        if (b != null) {
+            b.draw(first, bottom, (px, left, right) -> {
+                for (int y = top; y < bottom; y++) {
+                    final int at = (y - first) * stride;
+                    if (!same(px, at, right - left) && !p.addAll(px, at, right - left)) {
+                        return false;
                     }
-                    last = rgb;
                 }
-            }
+                return true;
+            });
         }
         return p;
     }
@@ -234,68 +272,76 @@ final class PngWriter {
      * Compresses the rows of a strip; the last strip ends the compressed stream. Null
      * when the palette lacks a colour of the strip.
      */
-    private Packed pack(int[] px, int top, int bottom, Palette palette, int bits) {
+    private Packed pack(Buffer b, int top, int bottom, Palette palette, int bits) {
         final int length = 1 + (int) (((long) w * bits + 7) / 8);               // filter byte + pixels
-        final int from = (top > 0) ? w : 0;
-        int same = 0;                                         // rows at the beginning as the one above
-        while (px != null && same < bottom - top && same(px, from + same * w)) {
-            same++;
-        }
-        if (px == null || same == bottom - top) {
-            final Blank size = new Blank(length, bottom - top, bottom == h);
-            Packed blank = BLANK.get(size);
-            if (blank == null) {
-                final byte[] unchanged = unchanged(length);
-                blank = compress(size.rows, length, size.last, y -> unchanged);
-                if (BLANK.size() < MAX_BLANK) {
-                    BLANK.put(size, blank);
+        final int first = Math.max(0, top - 1);               // with the row above
+        final BitSet changed = new BitSet(bottom - first);    // the rows that are not as the one above
+        if (b != null) {
+            if (b.packed.length < (bottom - first) * length) {
+                b.packed = new byte[(bottom - first) * length];
+            }
+            final byte[] packed = b.packed;
+            final boolean known = b.draw(first, bottom, (px, left, right) -> {
+                final int n = right - left;
+                int at = 0, to = 1 + left / 8 * bits;         // the tiles begin with whole bytes
+                for (int y = first; y < bottom; y++, at += stride, to += length) {
+                    if (same(px, at, n)) {
+                        System.arraycopy(packed, to - length, packed, to, (n * bits + 7) / 8);
+                        continue;
+                    }
+                    changed.set(y - first);
+                    if (palette == null) {
+                        for (int x = 0; x < n; x++) {
+                            putRgb(packed, to + 3 * x, px[at + x]);
+                        }
+                    } else if (!palette.pack(px, at, n, bits, packed, to)) {
+                        return false;
+                    }
                 }
+                return true;
+            });
+            if (!known) {
+                return null;
             }
-            return blank;
         }
-        final byte[] row = new byte[length];
-        final byte[] unchanged = unchanged(length);
-        return compress(bottom - top, length, bottom == h, y -> {
-            final int at = from + y * w;
-            if (same(px, at)) {
-                return unchanged;
+        changed.clear(0, top - first);
+        final Blank size = new Blank(length, bottom - top, bottom == h);
+        if (!changed.isEmpty()) {
+            return compress(size, b.packed, top - first, changed);
+        }
+        Packed blank = BLANK.get(size);
+        if (blank == null) {
+            blank = compress(size, null, 0, changed);
+            if (BLANK.size() < MAX_BLANK) {
+                BLANK.put(size, blank);
             }
-            if (palette == null) {
-                for (int x = 0; x < w; x++) {
-                    putRgb(row, 1 + 3 * x, px[at + x]);
-                }
-                return row;
-            }
-            return palette.pack(px, at, w, bits, row) ? row : null;
-        });
+        }
+        return blank;
     }
 
-    /** A row equal to the one above it: filter "Up", all differences 0. */
-    private static byte[] unchanged(int length) {
-        final byte[] row = new byte[length];
-        row[0] = 2;
-        return row;
-    }
-
-    /** Compresses rows of {@code length} bytes; null as soon as {@code rowAt} gives one. */
-    private static Packed compress(int rows, int length, boolean last, IntFunction<byte[]> rowAt) {
+    /** Compresses the rows of {@code packed} from the row {@code first} on; those not {@code changed} as no difference. */
+    private static Packed compress(Blank size, byte[] packed, int first, BitSet changed) {
+        final int length = size.rowLength;
+        final byte[] unchanged = new byte[length];
+        unchanged[0] = 2;                                     // filter "Up", and all differences are 0
         final byte[] buf = new byte[1 << 16];
         final ByteArrayOutputStream out = new ByteArrayOutputStream();
         final Adler32 adler = new Adler32();
         final Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION, true);
         try {
-            for (int y = 0; y < rows; y++) {
-                final byte[] bytes = rowAt.apply(y);
-                if (bytes == null) {
-                    return null;
+            for (int y = first; y < first + size.rows; y++) {
+                final byte[] bytes = changed.get(y) ? packed : unchanged;
+                final int at = changed.get(y) ? y * length : 0;
+                if (changed.get(y)) {
+                    packed[at] = 0;                           // no filter
                 }
-                adler.update(bytes);
-                deflater.setInput(bytes);
+                adler.update(bytes, at, length);
+                deflater.setInput(bytes, at, length);
                 while (!deflater.needsInput()) {
                     out.write(buf, 0, deflater.deflate(buf));
                 }
             }
-            if (last) {
+            if (size.last) {
                 deflater.finish();
                 while (!deflater.finished()) {
                     out.write(buf, 0, deflater.deflate(buf));
@@ -310,7 +356,7 @@ final class PngWriter {
         } finally {
             deflater.end();
         }
-        return new Packed(out.toByteArray(), adler.getValue(), (long) rows * length);
+        return new Packed(out.toByteArray(), adler.getValue(), (long) size.rows * length);
     }
 
     /** The Adler-32 checksum of two pieces of data in a row, the second of {@code length} bytes. */
@@ -399,27 +445,45 @@ final class PngWriter {
             return size - 1;
         }
 
+        /** Adds the colours of {@code n} pixels; false when there is no place for one. */
+        private boolean addAll(int[] px, int at, int n) {
+            int last = -1;                                    // no 24-bit colour
+            for (int i = at; i < at + n; i++) {
+                final int rgb = px[i] & 0xFFFFFF;
+                if (rgb != last && add(rgb) < 0) {
+                    return false;
+                }
+                last = rgb;
+            }
+            return true;
+        }
+
         /**
-         * Packs one row, leftmost pixel in the high bits, after an unset filter byte.
+         * Packs {@code n} pixels of a row, the leftmost in the high bits, into the bytes from {@code to} on.
          * False when a colour is not in the palette, which stays as it is: threads share it.
          */
-        boolean pack(int[] px, int at, int w, int bits, byte[] row) {
-            int last = -1, index = 0, acc = 0, have = 0, o = 1;
-            for (int i = at; i < at + w; i++) {
-                int rgb = px[i] & 0xFFFFFF;
-                if (rgb != last) {
-                    index = slot[slotOf(rgb)] - 1;
-                    if (index < 0) {
-                        return false;
-                    }
-                    last = rgb;
+        private boolean pack(int[] px, int at, int n, int bits, byte[] row, int to) {
+            final int end = at + n;
+            int o = to, acc = 0, have = 0;                    // bits of the byte begun
+            for (int i = at; i < end;) {
+                final int index = slot[slotOf(px[i] & 0xFFFFFF)] - 1;
+                if (index < 0) {
+                    return false;
                 }
-                acc = (acc << bits) | index;
-                have += bits;
-                if (have == 8) {
-                    row[o++] = (byte) acc;
-                    acc = 0;
-                    have = 0;
+                // the pixels as far as each is like the one before it, most often thousands
+                final int other = Arrays.mismatch(px, i + 1, end, px, i, end - 1);
+                final int stop = (other < 0) ? end : i + 1 + other;
+                for (; i < stop && have > 0; i++, have = (have + bits) & 7) {
+                    acc = (acc << bits) | index;
+                    if (have + bits == 8) {
+                        row[o++] = (byte) acc;
+                    }
+                }
+                final int whole = (stop - i) * bits / 8;
+                Arrays.fill(row, o, o + whole, (byte) (index * (0xFF / ((1 << bits) - 1))));
+                o += whole;
+                for (i += whole * 8 / bits; i < stop; i++, have += bits) {
+                    acc = (acc << bits) | index;
                 }
             }
             if (have > 0) {

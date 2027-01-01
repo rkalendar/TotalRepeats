@@ -1,3 +1,5 @@
+import java.util.function.Supplier;
+
 /**
  * Finds the repeated blocks of sequences. Two maskers implement it: k-mer coverage
  * ({@link MaskingSequence}, the default) and pairwise extension of shared k-mers
@@ -11,6 +13,11 @@ public interface RepeatMasker {
 
     /** The repeat blocks of one sequence (lower case, as FastaReader delivers it), as [start, length, start, length, ...]. */
     int[] mask(String seq, int[] str, int kmer, int minLenSeq, int gap);
+
+    /** The same when the short tandem repeats may still be looked for: a masker that needs them late asks for them late. */
+    default int[] mask(String seq, Supplier<int[]> str, int kmer, int minLenSeq, int gap) {
+        return mask(seq, str.get(), kmer, minLenSeq, gap);
+    }
 
     /**
      * The repeat blocks of several sequences, in which a copy in one sequence makes a

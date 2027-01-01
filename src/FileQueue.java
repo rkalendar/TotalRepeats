@@ -4,13 +4,14 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Writes the files of small records on other threads while the run goes on. An assembly of
+ * Writes files on other threads while the run goes on. An assembly of
  * thousands of contigs has several files for each, and to open and write them one after the
  * other took longer than to find the repeats.
  *
  * <p>What is printed about a file is printed before it is added, so the console shows the
- * same lines in the same order. The files of a large record are written at once by the
- * caller: they use all threads themselves, and memory holds one record's figures at a time.
+ * same lines in the same order. The PNG figure of a large record is written at once by the
+ * caller: it uses all threads itself. Files that take one thread and little memory are
+ * added with the length 0, however large their record is.
  *
  * <p>{@link #close} waits for all files. A failure to write one stops the run as before: it
  * is thrown by the next call.
@@ -31,7 +32,7 @@ final class FileQueue implements AutoCloseable {
     private final Semaphore free = new Semaphore(places);
     private final AtomicReference<Throwable> failure = new AtomicReference<>();
 
-    /** @param length of the record the file belongs to, bp */
+    /** @param length of the record the file belongs to, bp; 0 if that does not matter */
     void add(int length, Output file) throws IOException {
         check();
         if (length > LARGE || !threads || !free.tryAcquire()) {

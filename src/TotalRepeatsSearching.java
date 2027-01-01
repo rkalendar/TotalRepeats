@@ -9,6 +9,8 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
@@ -272,33 +274,30 @@ public final class TotalRepeatsSearching {
             System.out.println("\n" + sname[i]);
             System.out.println("Target sequence length = " + l + " nt");
 
-            LowComplexitySequence2 m1 = new LowComplexitySequence2();
             // A mask-derived input carries its repeats as lower case, which the STR
             // detector must not read as a case distinction.
-            m1.FindAllSSRs(source == CombineSource.MASKS ? seq[i].toLowerCase(Locale.ROOT) : seq[i],
-                    telomers, SSRdetection);
-            int[] ssr = m1.IntBlocks();
-            int[] copy = Arrays.copyOf(ssr, ssr.length);   // LOCAL blocks for this file's .msk
-
-            // Append this sequence's STR blocks to the combined run in GLOBAL long
-            // coordinates (shift local starts by sz). The local ssr/copy stay untouched.
-            ssr2 = concatLong(ssr2, shiftToGlobal(ssr, sz));
-
-            ssrglobal = m1.GetTotalRepeats();
+            final CompletableFuture<LowComplexitySequence2> strs = findStrs(source == CombineSource.MASKS ? seq[i].toLowerCase(Locale.ROOT) : seq[i]);
 
             int[] u;
             if (source == CombineSource.MASKS) {
                 // The input is already masked: read the lower-case runs back out.
                 MaskResult fc = new MaskResult();
-                u = fc.ReadMask(seq[i], gap, minlenseq, m1.MapBytes());
+                u = fc.ReadMask(seq[i], gap, minlenseq, resultOf(strs).MapBytes());
                 repeatslen = fc.getRepeatsLen();
                 gapslen = fc.getGaps();
             } else {
                 RepeatMasker ms = newMasker();
-                u = ms.mask(seq[i], ssr, kmerln, minlenseq, gap);
+                u = ms.mask(seq[i], () -> resultOf(strs).IntBlocks(), kmerln, minlenseq, gap);
                 repeatslen = ms.repeatLength();
                 gapslen = ms.gapsLength();
             }
+            int[] ssr = resultOf(strs).IntBlocks();
+
+            // Append this sequence's STR blocks to the combined run in GLOBAL long
+            // coordinates (shift local starts by sz). The local ssr stays untouched.
+            ssr2 = concatLong(ssr2, shiftToGlobal(ssr, sz));
+
+            ssrglobal = resultOf(strs).GetTotalRepeats();
             repBpAll += (long) repeatslen;
             ssrBpAll += (long) ssrglobal;
             gapBpAll += (long) gapslen;
@@ -323,7 +322,7 @@ public final class TotalRepeatsSearching {
             // so writing them back out would merely copy them.
             if (source == CombineSource.SEQUENCES && (MaskOnly || !sensitive)) {
                 filePath = filesPath[i];
-                SavingMask3("", i, u, copy);
+                files.add(0, masks().ownMask(i, u, ssr, COVERED));
             }
 
             // Append this sequence's masked-repeat blocks to the combined run (global).
@@ -365,7 +364,7 @@ public final class TotalRepeatsSearching {
                     double all = repeatslen;
                     repeatslen = repStat[i];            // of this file, for the header of its mask
                     filePath = filesPath[i];
-                    SavingMask3("", i, after, sliceBlocksLocalLong(ssr2, start, seqslen[i]));
+                    files.add(0, masks().ownMask(i, after, sliceBlocksLocalLong(ssr2, start, seqslen[i]), COVERED));
                     repeatslen = all;
                 }
                 start = seqslen[i];
@@ -409,8 +408,7 @@ public final class TotalRepeatsSearching {
 
                 filePath = filesPath[i];
                 SavingGFF(filesPath[i], i, li, new int[0]);
-                SavingPicture(filesPath[i], k, i, li, iwidth, iheight, new int[0]);
-                SavingSVG(filesPath[i], k, i, li, iwidth, iheight, new int[0]);
+                SavingFigures(filesPath[i], k, i, li, new int[0]);
 
                 start = end;
             }
@@ -478,6 +476,10 @@ public final class TotalRepeatsSearching {
      * in the pangenome report: an input file, or a record when so chosen or when there is one file.
      */
     public void RunHomologyMasking(int k) throws IOException {
+        withQueue(this::maskHomology);
+    }
+
+    private void maskHomology() throws IOException {
         startTime = System.nanoTime();
         int[][] ssr = new int[nseq][];
         long[] seqslen = new long[nseq];   // global end offset of each sequence (for slicing u2)
@@ -495,15 +497,15 @@ public final class TotalRepeatsSearching {
         // k-mer map over ALL sequences (the same cross-sequence detection the former
         // MaskingSequences gave), returning GLOBAL long blocks. ssr holds the
         // STR blocks of every sequence. No >2.1 Gb String/array is ever built.
-        final boolean files = panRecordGenome != null && panGenomeNames != null && panGenomeNames.length >= 2;
+        final boolean byFile = panRecordGenome != null && panGenomeNames != null && panGenomeNames.length >= 2;
         RepeatMasker ms = newMasker();
         if (between) {
-            final int[] genome = files ? panRecordGenome : IntStream.range(0, nseq).toArray();
+            final int[] genome = byFile ? panRecordGenome : IntStream.range(0, nseq).toArray();
             ms = pairwise ? new MaskingPairwiseAlignmentSequence(genome) : new MaskingSequence(genome);
             if (nseq < 2) {
                 System.err.println("Warning: -homology=between has nothing to compare: the folder holds a single sequence");
             }
-            System.out.println("Masking what occurs in at least two of the " + (files ? panGenomeNames.length + " files" : nseq + " records") + "\n");
+            System.out.println("Masking what occurs in at least two of the " + (byFile ? panGenomeNames.length + " files" : nseq + " records") + "\n");
         }
         final String covered = between ? "Sequence shared with other genomes" : "Sequence coverage by total repeats";
         long[] u2 = ms.maskCombined(seq, ssr, kmerln, minlenseq, gap);
@@ -528,11 +530,7 @@ public final class TotalRepeatsSearching {
 
             // filesPath[i] already names this record, so no record number is appended
             filePath = filesPath[i];
-            if (between) {
-                masks().writeMaskTo("", i, u, besideBlocks(ssr[i], u, gap), covered);
-            } else {
-                SavingMask3("", i, u, ssr[i]);
-            }
+            files.add(0, between ? masks().ownMask(i, u, besideBlocks(ssr[i], u, gap), covered) : masks().ownMask(i, u, ssr[i], COVERED));
 
             start = end;
         }
@@ -630,7 +628,7 @@ public final class TotalRepeatsSearching {
 
         // ── 3) per-file .msk from sliced LOCAL blocks ──
         if (MaskOnly || !sensitive) {
-            saveMasks(seqs, seqslen, u2, ssr2);
+            saveMasks(seqslen, u2, ssr2);
         }
 
         if (MaskOnly) {
@@ -658,7 +656,7 @@ public final class TotalRepeatsSearching {
             bbL = searchFamilies(store, bbL, fst);
             u2 = longBlocksOf(bbL);
             printCombinedHeader(repBpAll + foundBp, ssrBpAll, gapBpAll, sz);
-            saveMasks(seqs, seqslen, u2, ssr2);
+            saveMasks(seqslen, u2, ssr2);
         }
 
         if (bbL != null) {
@@ -692,11 +690,12 @@ public final class TotalRepeatsSearching {
     }
 
     /** The masks of all files of a {@code -joint} run, from its GLOBAL blocks. */
-    private void saveMasks(String[] seqs, long[] seqslen, long[] u2, long[] ssr2) throws IOException {
+    private void saveMasks(long[] seqslen, long[] u2, long[] ssr2) throws IOException {
         long start = 0;
         for (int i = 0; i < nseq; i++) {
             long end = seqslen[i];
-            lowercaseAndSaveMsk(i, seqs[i], sliceBlocksLocalLong(u2, start, end), sliceBlocksLocalLong(ssr2, start, end));
+            filePath = filesPath[i];            // and stays so: the pangenome report falls back to it when it has no name of its own
+            files.add(0, masks().ownMask(i, sliceBlocksLocalLong(u2, start, end), sliceBlocksLocalLong(ssr2, start, end)));
             start = end;
         }
     }
@@ -732,8 +731,7 @@ public final class TotalRepeatsSearching {
 
             filePath = filesPath[i];
             SavingGFF(filesPath[i], i, li, new int[0]);
-            SavingPicture(filesPath[i], k, i, li, iwidth, iheight, new int[0]);
-            SavingSVG(filesPath[i], k, i, li, iwidth, iheight, new int[0]);
+            SavingFigures(filesPath[i], k, i, li, new int[0]);
 
             start = end;
         }
@@ -842,8 +840,7 @@ public final class TotalRepeatsSearching {
                     SavingGFF("", i, l, new int[0]);
                     SavingFamilyTable(i, fst);
                     SavingFamilies(i, fst);
-                    SavingPicture("", k, i, l, iwidth, iheight, new int[0]);
-                    SavingSVG("", k, i, l, iwidth, iheight, new int[0]);//(int k, int n, int len, int dw, int dh, int[] seqslen)                            
+                    SavingFigures("", k, i, l, new int[0]);
                 }
             }
         }
@@ -867,8 +864,7 @@ public final class TotalRepeatsSearching {
         System.out.println("Target sequence length = " + x[0] + " nt");
 
         if (bb != null) {
-            SavingPicture("", k, 0, x[0], iwidth, iheight, x);
-            SavingSVG("", k, 0, x[0], iwidth, iheight, x);//(int k, int n, int len, int dw, int dh, int[] seqslen)               
+            SavingFigures("", k, 0, x[0], x);
         }
 
     }
@@ -889,17 +885,12 @@ public final class TotalRepeatsSearching {
                 startTime = System.nanoTime();
                 System.out.println("Target sequence length = " + l + " nt");
 
-                LowComplexitySequence2 m1 = new LowComplexitySequence2();
-                m1.FindAllSSRs(seq[i], telomers, SSRdetection);
-                int[] ssr = m1.IntBlocks();
-
-                ssrglobal = m1.GetTotalRepeats();
-
-                bb.add(ssr);
-
+                final CompletableFuture<LowComplexitySequence2> strs = findStrs(seq[i]);
                 RepeatMasker ms = newMasker();
-
-                int[] u = ms.mask(seq[i], ssr, kmerln, minlenseq, gap);
+                int[] u = ms.mask(seq[i], () -> resultOf(strs).IntBlocks(), kmerln, minlenseq, gap);
+                int[] ssr = resultOf(strs).IntBlocks();
+                ssrglobal = resultOf(strs).GetTotalRepeats();
+                bb.add(ssr);
                 repeatslen += ms.repeatLength();
                 gapslen = ms.gapsLength();
                 repeatslen = percent(repeatslen, l - gapslen);
@@ -933,9 +924,31 @@ public final class TotalRepeatsSearching {
                     SavingGFF("", i, l, new int[0]);
                     SavingFamilyTable(i, fst);
                     SavingFamilies(i, fst);
-                    SavingPicture("", k, i, l, iwidth, iheight, new int[0]);
-                    SavingSVG("", k, i, l, iwidth, iheight, new int[0]);//(int k, int n, int len, int dw, int dh, int[] seqslen)
+                    SavingFigures("", k, i, l, new int[0]);
                 }
+            }
+        }
+    }
+
+    /** Looks for the short tandem repeats of a sequence, when it is long while the run goes on. */
+    private CompletableFuture<LowComplexitySequence2> findStrs(String s) {
+        final Supplier<LowComplexitySequence2> search = () -> {
+            final LowComplexitySequence2 strs = new LowComplexitySequence2();
+            strs.FindAllSSRs(s, telomers, SSRdetection);
+            return strs;
+        };
+        return s.length() > FileQueue.LARGE ? CompletableFuture.supplyAsync(search) : CompletableFuture.completedFuture(search.get());
+    }
+
+    /** Waits for work that another thread does; what it failed with is thrown as it was. */
+    static <T> T resultOf(CompletableFuture<T> work) {
+        try {
+            return work.join();
+        } catch (CompletionException e) {
+            switch (e.getCause()) {
+                case Error x -> throw x;
+                case RuntimeException x -> throw x;
+                default -> throw e;
             }
         }
     }
@@ -1051,11 +1064,18 @@ public final class TotalRepeatsSearching {
 
     // ===================================================================
 
-    /** Runs {@code work}, whose files are written meanwhile, and waits for the last of them. */
+    /** The same as {@link #withQueue} for a run with figures, whose fonts are made ready meanwhile. */
     private void withFiles(FileQueue.Output work) throws IOException {
+        fonts = null;
         if (!MaskOnly && sname != null) {
-            RepeatFigure.makeReady(sname);
+            final String[] names = sname;
+            fonts = CompletableFuture.runAsync(() -> RepeatFigure.makeReady(names));
         }
+        withQueue(work);
+    }
+
+    /** Runs {@code work}, whose files are written meanwhile, and waits for the last of them. */
+    private void withQueue(FileQueue.Output work) throws IOException {
         try (FileQueue queue = new FileQueue()) {
             files = queue;
             work.write();
@@ -1079,28 +1099,9 @@ public final class TotalRepeatsSearching {
         return new MaskWriter(filePath, seq, sname, nseq, repeatslen);
     }
 
+    /** Written while the search goes on, however long the record is: that takes one thread and no memory. */
     private void SavingMask(int n, int[] m, int[] ssr) throws IOException {
-        files.add(seq[n].length(), masks().mask(n, m, ssr));
-    }
-
-    private void SavingMask3(String maskedfile, int n, int[] m, int[] ssr) throws IOException {
-        masks().writeMaskTo(maskedfile, n, m, ssr);
-    }
-
-    private void SavingMask2(int n, byte[] c, int x1, int x2) throws IOException {
-        files.add(x2 - x1, masks().bytes(n, c, x1, x2));
-    }
-
-    /**
-     * Soft-masks {@code s} over the repeat and STR blocks and writes it as this
-     * file's mask. The current file path is repointed first — deliberately, and
-     * left pointing there afterwards, because the combined pangenome report
-     * falls back to it when no explicit report base is given.
-     */
-    private void lowercaseAndSaveMsk(int i, String s, int[] u, int[] ssr) throws IOException {
-        byte[] ci = MaskWriter.masked(s, u, ssr);
-        filePath = filesPath[i];
-        SavingMask2(i, ci, 0, ci.length);
+        files.add(0, masks().mask(n, m, ssr));
     }
 
     /**
@@ -1116,7 +1117,7 @@ public final class TotalRepeatsSearching {
     }
 
     private void SavingGFF(String reportfile, int n, int l, int[] h) throws IOException {
-        files.add(l, annotations().table(reportfile, n, l, h));
+        files.add(0, annotations().table(reportfile, n, l, h));         // line by line: one thread and no memory, too
         if (writeGff3 || writeBed) {
             String base = reportfile.isEmpty() ? filePath + "_" + (n + 1) : reportfile;
             BrowserTracks tracks = new BrowserTracks(sname[n], l, bb, refclust, refsname);
@@ -1252,26 +1253,32 @@ public final class TotalRepeatsSearching {
         pa.write(base);
     }
 
-    private void SavingSVG(String reportfile, int k, int n, int len, int dw, int dh, int[] seqslen) throws IOException {
-        files.add(len, figure().svg(reportfile, k, n, len, dw, dh, seqslen));
+    /** The PNG and the SVG figure of one record. That of a long one in PNG takes all threads, but for the one that writes the SVG. */
+    private void SavingFigures(String reportfile, int k, int n, int len, int[] seqslen) throws IOException {
+        if (fonts == null) {                       // a run that learns the names from its input
+            RepeatFigure.makeReady(sname);
+        } else {
+            resultOf(fonts);
+        }
+        final FileQueue.Output png = figure().png(reportfile, k, n, len, iwidth, iheight, seqslen);
+        final FileQueue.Output svg = figure().svg(reportfile, k, n, len, iwidth, iheight, seqslen);
+        files.add(0, svg);
+        files.add(len, png);
     }
 
     private void SavingSVGLong(String reportfile, int k, long len, int dw, int dh, long[] seqslen, ArrayList<long[]> bbL) throws IOException {
         figure().writeSvgLong(reportfile, k, len, dw, dh, seqslen, bbL);
     }
 
-    private void SavingPicture(String reportfile, int k, int n, int len, int dw, int dh, int[] seqslen) throws IOException {
-        files.add(len, figure().png(reportfile, k, n, len, dw, dh, seqslen));
-    }
-
-
     private FileQueue files;            // the files being written, during a run
+    private CompletableFuture<Void> fonts;      // ready for the figures of this run
     private long maskduration = 0;
     private double gaps = 0;
     private double gapslen = 0;
     private double repeatslen = 0;
     private double ssrglobal = 0;
     private long startTime;
+    private static final String COVERED = "Sequence coverage by repeats";     // in the header of a mask
     private int nseq = 0;
     private int iwidth = 0;
     private int iheight = 0;
