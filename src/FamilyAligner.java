@@ -116,10 +116,13 @@ final class FamilyAligner {
         if (copy.length == 0 || seed.length == 0) {
             return null;
         }
-        if (copy == seed && isWholeAlone()) {
-            byte[] ops = new byte[seed.length];
-            Arrays.fill(ops, PAIR);
-            return new Alignment(0, 0, ops, MATCH * seed.length);
+        if (copy == seed) {
+            int start = startAlone();
+            if (start >= 0) {
+                byte[] ops = new byte[seed.length - start];
+                Arrays.fill(ops, PAIR);
+                return new Alignment(start, start, ops, MATCH * ops.length);
+            }
         }
         int minScore = minimalScore(copy);
         long cells = (long) copy.length * seed.length;
@@ -133,29 +136,60 @@ final class FamilyAligner {
         return (cells <= FALLBACK_CELLS) ? alignExact(copy, minScore) : null;
     }
 
-    /**
-     * Whether it is certain without a calculation that the seed aligned to itself is one row of
-     * pairs. In the exact route nothing else has as high a score. In the anchored one the first
-     * k-mer must be an anchor: the match that begins there takes the whole seed, and as no chain
-     * can be better and none comes before it, it is the chain. Unknown bases are left to {@link #align}.
-     */
+    /** Whether it is certain without a calculation that the whole seed aligned to itself is one row of pairs. */
     boolean isWholeAlone() {
-        if (MATCH * seed.length < minimalScore(seed)) {
-            return false;
-        }
+        return startAlone() == 0;
+    }
+
+    /**
+     * Where the seed aligned to itself begins: it is one row of pairs from there to the end. -1 if
+     * that is not certain without a calculation, as with unknown bases, which are left to {@link #align}.
+     *
+     * <p>In the exact route nothing has as high a score as the whole seed. In the anchored one no match
+     * begins before the first anchor, and the one that begins there takes the rest of the seed. No chain
+     * can be better, and as this match is the first one, it is the chain. To the left it is extended by
+     * up to {@link #END_WINDOW} bases. Without any anchor the exact route is taken, if that is not too long.
+     */
+    int startAlone() {
         for (byte b : seed) {
             if (b > 3) {
-                return false;
+                return -1;
             }
         }
-        if ((long) seed.length * seed.length <= exactCells) {
-            return true;
+        long cells = (long) seed.length * seed.length;
+        int start = 0;
+        if (cells > exactCells) {
+            int anchor = firstAnchor();
+            if (anchor < 0 && cells > FALLBACK_CELLS) {
+                return -1;
+            }
+            start = Math.max(0, anchor - END_WINDOW);
         }
+        return (MATCH * (seed.length - start) < minimalScore(seed)) ? -1 : start;
+    }
+
+    /** The first k-mer of the seed, which has no unknown bases, that is not too frequent in it; -1 if there is none. */
+    private int firstAnchor() {
         int same = 0;
         for (int p = 0; p + ANCHOR_K <= seed.length; p++) {
             same += Arrays.equals(seed, p, p + ANCHOR_K, seed, 0, ANCHOR_K) ? 1 : 0;
         }
-        return same > 0 && same <= MAX_SEED_HITS;
+        if (same <= MAX_SEED_HITS) {             // most often, and then the index is not needed
+            return (same > 0) ? 0 : -1;
+        }
+        final long[] idx = seedIndex();
+        final long mask = (1L << (2 * ANCHOR_K)) - 1;
+        long km = 0;
+        for (int e = 0; e < seed.length; e++) {
+            km = ((km << 2) | seed[e]) & mask;
+            if (e >= ANCHOR_K - 1) {
+                int next = lowerBound(idx, km << 32) + MAX_SEED_HITS;
+                if (next >= idx.length || (idx[next] >>> 32) != km) {
+                    return e - ANCHOR_K + 1;
+                }
+            }
+        }
+        return -1;
     }
 
     // ── Significance ────────────────────────────────────────────────────────────

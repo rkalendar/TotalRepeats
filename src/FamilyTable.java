@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.IntConsumer;
 import java.util.stream.IntStream;
 
 /**
@@ -78,8 +79,12 @@ final class FamilyTable {
     /** The rows in the order of the ClusterID; a cluster without blocks has none. */
     List<Row> rows(List<long[]> clusters) {
         final Row[] rows = new Row[clusters.size()];
-        final IntStream all = IntStream.range(0, rows.length).filter(c -> clusters.get(c).length > 1);
-        (parallel ? all.parallel() : all).forEach(c -> rows[c] = row(c, clusters.get(c)));
+        final IntConsumer step = c -> rows[c] = (clusters.get(c).length > 1) ? row(c, clusters.get(c)) : null;
+        if (parallel) {
+            SequencesClustering.forEachInTurn(rows.length, step);      // the large families are often next to each other
+        } else {
+            IntStream.range(0, rows.length).forEach(step);
+        }
         return Arrays.stream(rows).filter(Objects::nonNull).toList();
     }
 

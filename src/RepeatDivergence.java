@@ -83,13 +83,17 @@ final class RepeatDivergence {
         // the largest first: at the end, the threads without a family help with the copies of the others
         final int[] order = IntStream.range(FIRST_FAMILY, done.length).filter(c -> clusters.get(c).length > 1).boxed()
                 .sorted(Comparator.comparingLong(c -> -work(clusters.get(c)))).mapToInt(c -> c).toArray();
-        final IntConsumer step = i -> done[order[i]] = consensus(clusters.get(order[i]));
-        if (parallel) {
-            SequencesClustering.forEachInTurn(order.length, step);
-        } else {
-            IntStream.range(0, order.length).forEach(step);
-        }
+        forEach(order.length, i -> done[order[i]] = consensus(clusters.get(order[i])));
         return done;
+    }
+
+    /** The threads take the numbers one by one: the first copies of a family are the longest, and may take longer than all others. */
+    private void forEach(int n, IntConsumer step) {
+        if (parallel) {
+            SequencesClustering.forEachInTurn(n, step);
+        } else {
+            IntStream.range(0, n).forEach(step);
+        }
     }
 
     /** What the consensus of a family costs, about; that of a seed taken as it is costs nothing. */
@@ -157,8 +161,7 @@ final class RepeatDivergence {
         final int n = z.length / 2;
         final int take = Math.min(n, copiesToAlign(n, Math.abs(z[1])));
         final byte[][] copies = new byte[take][];
-        final IntStream all = IntStream.range(0, take);
-        (parallel ? all.parallel() : all).forEach(i -> {
+        forEach(take, i -> {
             final int k = (i == 0) ? 0 : 1 + (int) ((i - 1) * (long) (n - 1) / (take - 1));
             final long start = z[2 * k];
             final long len = Math.abs(z[2 * k + 1]);
@@ -171,8 +174,7 @@ final class RepeatDivergence {
     /** Aligns every copy to {@code ref}; a copy that fits only on the other strand is turned round for good. */
     private void align(byte[] ref, byte[][] copies, FamilyAligner.Alignment[] a) {
         final FamilyAligner aligner = new FamilyAligner(ref, EXACT_CELLS);
-        final IntStream all = IntStream.range(0, copies.length);
-        (parallel ? all.parallel() : all).forEach(i -> {
+        forEach(copies.length, i -> {
             a[i] = aligner.align(copies[i]);
             if (a[i] == null) {                 // clustering infers the strand from composition
                 final byte[] rc = FamilyAligner.reverseComplement(copies[i]);

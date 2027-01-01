@@ -1,6 +1,12 @@
-import java.io.*;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
@@ -22,52 +28,37 @@ public final class FastaReader {
 
     // ── Static nucleotide lookup table (shared, immutable) ──────────────
 
-    /** Maps ASCII code points to their normalized lowercase nucleotide value, or 0 if invalid. */
-    private static final byte[] NUCLEOTIDE_TABLE = buildNucleotideTable();
+    /** What a byte of a sequence line that is no residue means; the residues are positive. */
+    private static final byte SKIP = 0, LINE_END = -1, FOREIGN = -2;
 
-    private static byte[] buildNucleotideTable() {
-        byte[] table = new byte[128];
+    /** Maps a byte to its normalized lowercase nucleotide, or to one of the above. */
+    private static final byte[] NORMALIZED = residues(true);
 
-        // Uppercase → normalized lowercase
-        table['A'] = 'a';
-        table['B'] = 'b';
-        table['C'] = 'c';
-        table['D'] = 'd';
-        table['G'] = 'g';
-        table['H'] = 'h';
-        table['I'] = 'c';   // Inosine → c
-        table['K'] = 'k';
-        table['M'] = 'm';
-        table['N'] = 'n';
-        table['R'] = 'r';
-        table['S'] = 's';
-        table['T'] = 't';
-        table['U'] = 't';   // Uracil  → t
-        table['V'] = 'v';
-        table['W'] = 'w';
-        table['Y'] = 'y';
+    /** Maps a byte of a nucleotide to itself, and any other to one of the above. */
+    private static final byte[] AS_IT_IS = residues(false);
 
-        // Lowercase → normalized lowercase (identity, except i/u)
-        table['a'] = 'a';
-        table['b'] = 'b';
-        table['c'] = 'c';
-        table['d'] = 'd';
-        table['g'] = 'g';
-        table['h'] = 'h';
-        table['i'] = 'c';   // inosine → c
-        table['k'] = 'k';
-        table['m'] = 'm';
-        table['n'] = 'n';
-        table['r'] = 'r';
-        table['s'] = 's';
-        table['t'] = 't';
-        table['u'] = 't';   // uracil  → t
-        table['v'] = 'v';
-        table['w'] = 'w';
-        table['y'] = 'y';
-
+    private static byte[] residues(boolean normalize) {
+        final byte[] table = new byte[256];
+        Arrays.fill(table, 128, 256, FOREIGN);
+        for (char c : "abcdghikmnrstuvwy".toCharArray()) {
+            final char n = (c == 'i') ? 'c' : (c == 'u') ? 't' : c;      // inosine and uracil
+            final char upper = Character.toUpperCase(c);
+            table[c] = (byte) (normalize ? n : c);
+            table[upper] = (byte) (normalize ? n : upper);
+        }
+        table['\n'] = LINE_END;
+        table['\r'] = LINE_END;
         return table;
     }
+
+    /** Bytes read from the file at once. */
+    private static final int BUFFER = 1 << 18;
+
+    /** Residues of a record that there is room for at first. */
+    private static final int ROOM = 1 << 20;
+
+    /** The most residues of a record: the longest array there can be. */
+    private static final int MOST = Integer.MAX_VALUE - 8;
 
     // ── Instance state ──────────────────────────────────────────────────
 
@@ -99,40 +90,32 @@ public final class FastaReader {
 
     /** Parse a FASTA file with nucleotide normalization. */
     public static FastaReader fromPath(Path fastaPath) throws IOException {
-        try (BufferedReader br = InputFile.lines(fastaPath)) {
-            return parse(br, true, true, fastaPath.getFileName().toString());
-        }
+        return parse(InputFile.open(fastaPath), true, fastaPath.getFileName().toString());
     }
 
     /** Parse a FASTA file, preserving original casing (e.g. for soft-masking). */
     public static FastaReader fromPathRaw(Path fastaPath) throws IOException {
-        try (BufferedReader br = InputFile.lines(fastaPath)) {
-            return parse(br, true, false, fastaPath.getFileName().toString());
-        }
+        return parse(InputFile.open(fastaPath), false, fastaPath.getFileName().toString());
     }
 
     /** Parse FASTA content from a byte array with normalization. */
     public static FastaReader fromBytes(byte[] data) {
-        try (BufferedReader br = InputFile.lines(new ByteArrayInputStream(data))) {
-            return parse(br, true, true, PLAIN_NAME);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        return parse(data, true);
     }
 
     /** Parse FASTA content from a byte array without normalization. */
     public static FastaReader fromBytesRaw(byte[] data) {
-        try (BufferedReader br = InputFile.lines(new ByteArrayInputStream(data))) {
-            return parse(br, true, false, PLAIN_NAME);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        return parse(data, false);
     }
 
     /** Parse FASTA content from a String with normalization. */
     public static FastaReader fromString(String fasta) {
-        try (BufferedReader br = new BufferedReader(new StringReader(fasta))) {
-            return parse(br, false, true, PLAIN_NAME);
+        return parse(fasta.getBytes(StandardCharsets.UTF_8), true);
+    }
+
+    private static FastaReader parse(byte[] data, boolean normalize) {
+        try {
+            return parse(new ByteArrayInputStream(data), normalize, PLAIN_NAME);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -168,7 +151,7 @@ public final class FastaReader {
     // ── Core parser ─────────────────────────────────────────────────────
 
     /**
-     * Parses FASTA records from the given reader.
+     * Parses FASTA records from the given stream, and closes it.
      *
      * <p>Text before the first header belongs to no record and is ignored; it
      * used to be prepended to the first record, shifting all its coordinates.
@@ -178,73 +161,140 @@ public final class FastaReader {
      * <p>Names may be in any language; anywhere else a character that is not ASCII makes the
      * file unreadable, as pictures and other files that are no text have to be told by it.
      *
-     * @param br        buffered reader positioned at the start of FASTA content
-     * @param bytes     whether the reader gives bytes, see {@link InputFile#lines}, and not text
-     * @param normalize if true, map every residue through {@link #NUCLEOTIDE_TABLE};
-     *                  if false, keep the original character (but still filter to valid nucleotides)
+     * @param normalize if true, residues are in lower case, and U and I are read as T and C;
+     *                  if false, they are kept as they are (but still filtered to valid nucleotides)
      * @param plainName name of the record read from header-less input
      */
-    private static FastaReader parse(BufferedReader br, boolean bytes, boolean normalize, String plainName) throws IOException {
-        List<String> names = new ArrayList<>();
-        List<String> seqs = new ArrayList<>();
-        int residueCount = 0;
-        long lineNumber = 0;
-        long plainLetters = 0;   // letters before the first header, nucleotide codes or not
-
-        String line;
-        String currentName = null;
-        final char[] kept = new char[1 << 13];   // residues of a line, not yet appended
-        StringBuilder currentSeq = new StringBuilder(1 << 20); // ~1 MB initial capacity
-
-        while ((line = br.readLine()) != null) {
-            lineNumber++;
-            if (line.isEmpty()) {
-                continue;
+    static FastaReader parse(InputStream file, boolean normalize, String plainName) throws IOException {
+        try (InputStream in = InputFile.sequences(file)) {
+            final Records r = new Records(normalize ? NORMALIZED : AS_IT_IS);
+            final byte[] buffer = new byte[BUFFER];
+            for (int n; (n = in.read(buffer)) >= 0;) {
+                r.add(buffer, n);
             }
+            return r.end(plainName);
+        }
+    }
 
-            if (line.charAt(0) == '>') {
-                if (currentName != null) {
-                    seqs.add(currentSeq.toString());
-                } else {
-                    residueCount -= currentSeq.length();   // text before the first header
-                }
-                currentSeq.setLength(0);
-                currentName = (bytes ? InputFile.text(line) : line).substring(1).trim();
-                names.add(currentName);
-                continue;
-            }
+    /**
+     * The records of a file whose bytes come in pieces, cut anywhere. A genome is hundreds of
+     * millions of bytes, so its lines are not made into strings; a line ends with LF, CR or both.
+     */
+    private static final class Records {
 
-            int n = 0;
-            for (int i = 0, len = line.length(); i < len; i++) {
-                char ch = line.charAt(i);
-                if (ch < 128 && NUCLEOTIDE_TABLE[ch] != 0) {
-                    if (n == kept.length) {      // a sequence may be one long line
-                        currentSeq.append(kept);
-                        residueCount += n;
-                        n = 0;
+        private final byte[] table;
+        private final List<String> names = new ArrayList<>();
+        private final List<String> seqs = new ArrayList<>();
+        private final ByteArrayOutputStream header = new ByteArrayOutputStream();
+        private byte[] residues = new byte[ROOM];   // of the current record
+        private int length;
+        private int total;
+        private long plainLetters;                  // letters before the first header, nucleotide codes or not
+        private long line = 1;
+        private boolean lineStart = true;
+        private boolean inHeader;
+        private boolean afterCr;                    // an LF that comes now belongs to the same end of line
+
+        Records(byte[] table) {
+            this.table = table;
+        }
+
+        /** Takes the next {@code n} bytes of the file. */
+        void add(byte[] b, int n) throws IOException {
+            for (int i = 0; i < n;) {
+                final byte c = b[i];
+                if (c == '\n' || c == '\r') {
+                    if (inHeader) {
+                        endHeader();
                     }
-                    kept[n++] = normalize ? (char) NUCLEOTIDE_TABLE[ch] : ch;
-                } else if (ch > 127 && bytes) {
-                    throw InputFile.foreign(lineNumber);
+                    line += (c == '\n' && afterCr) ? 0 : 1;
+                    afterCr = c == '\r';
+                    lineStart = true;
+                    i++;
+                    continue;
                 }
-                if (currentName == null && Character.isLetter(ch)) {
-                    plainLetters++;
+                if (lineStart && c == '>') {
+                    endRecord();
+                    inHeader = true;
+                }
+                lineStart = false;
+                afterCr = false;
+                i = inHeader ? addHeader(b, i, n) : addResidues(b, i, n);
+            }
+        }
+
+        /** Both return where they stopped: at the end of the line, at {@code n}, or where there was no more room. */
+        private int addHeader(byte[] b, int from, int n) {
+            int i = from;
+            while (i < n && b[i] != '\n' && b[i] != '\r') {
+                i++;
+            }
+            header.write(b, from, i - from);
+            return i;
+        }
+
+        private int addResidues(byte[] b, int from, int n) throws IOException {
+            if (length == residues.length) {
+                if (length == MOST) {
+                    throw new OutOfMemoryError("a sequence has more than " + MOST + " bases");
+                }
+                residues = Arrays.copyOf(residues, (int) Math.min(MOST, 2L * length));
+            }
+            final byte[] t = table;
+            final byte[] r = residues;
+            final int end = Math.min(n, from + Math.min(n, r.length - length));
+            int k = length;
+            int i = from;
+            for (; i < end; i++) {
+                final byte v = t[b[i] & 0xFF];
+                if (v > 0) {
+                    r[k++] = v;
+                } else if (v != SKIP) {
+                    break;
                 }
             }
-            currentSeq.append(kept, 0, n);
-            residueCount += n;
+            if (i < end && t[b[i] & 0xFF] == FOREIGN) {
+                throw InputFile.foreign(line);
+            }
+            if (names.isEmpty()) {
+                for (int j = from; j < i; j++) {
+                    plainLetters += Character.isLetter(b[j]) ? 1 : 0;
+                }
+            }
+            total += k - length;
+            length = k;
+            return i;
         }
 
-        // Flush the last sequence
-        if (currentName != null) {
-            seqs.add(currentSeq.toString());
-        } else if (currentSeq.length() > 0 && currentSeq.length() >= PLAIN_MIN_SHARE * plainLetters) {
-            names.add(plainName);
-            seqs.add(currentSeq.toString());
-        } else {
-            residueCount = 0;
+        private void endHeader() {
+            names.add(InputFile.text(header.toString(StandardCharsets.ISO_8859_1)).substring(1).trim());
+            header.reset();
+            inHeader = false;
         }
 
-        return new FastaReader(names, seqs, residueCount);
+        /** What was read since the last header is its record; text before the first header is none. */
+        private void endRecord() {
+            if (names.isEmpty()) {
+                total -= length;
+            } else {
+                seqs.add(sequence());
+            }
+            length = 0;
+        }
+
+        private String sequence() {
+            return new String(residues, 0, length, StandardCharsets.ISO_8859_1);
+        }
+
+        FastaReader end(String plainName) {
+            if (inHeader) {
+                endHeader();
+            }
+            if (names.isEmpty() && length > 0 && length >= PLAIN_MIN_SHARE * plainLetters) {
+                names.add(plainName);
+            }
+            endRecord();
+            return new FastaReader(names, seqs, total);
+        }
     }
 }

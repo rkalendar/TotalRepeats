@@ -5,17 +5,17 @@ import java.util.stream.IntStream;
 /**
  * Repeat masker using k-mer frequency analysis.
  *
- * Algorithm: 1. Find the canonical k-mers (a k-mer and its reverse complement are
- * one key) that occur at least twice; one pass over the forward strand answers for
- * both. 2. Mark per-base coverage by these repeated k-mers. 3. Extract contiguous
+ * Algorithm: 1. Mark the windows whose canonical k-mer (a k-mer and its reverse
+ * complement are one key) occurs at least twice; the forward strand answers for
+ * both. 2. Take per-base coverage by these repeated k-mers. 3. Extract contiguous
  * blocks with sufficient coverage and length.
  *
  * <p>Counting canonical k-mers on one strand is exactly equivalent to counting
  * plain k-mers on both: x occurs on the two strands together as often as x and
  * its reverse complement occur on one. It needs half the keys and half the scans.
  *
- * <p>The first step is done by {@link RepeatedKmers}. All steps but the last use the
- * threads of the common pool; the blocks do not depend on their number.
+ * <p>The first step is done by {@link RepeatedKmers}. All steps use the threads of
+ * the common pool; the blocks do not depend on their number.
  */
 public class MaskingSequence implements RepeatMasker {
 
@@ -30,7 +30,7 @@ public class MaskingSequence implements RepeatMasker {
      */
     private static final int HIGH_COV_THRESHOLD = 1;
 
-    /** Bases that one task looks up; a multiple of 64, so that no two tasks write one word. */
+    /** Bases that one task goes through; a multiple of 64. */
     private static final int STRETCH = 1 << 17;
 
     // ── Public API ──────────────────────────────────────────────────────────
@@ -120,12 +120,14 @@ public class MaskingSequence implements RepeatMasker {
          * boundary of real repeats.
          */
         final int top = kmer / 2 - 1;
-        final RepeatedKmers repeated = RepeatedKmers.of(seqs, group, kmer);
+        final long[][] windows = RepeatedKmers.windows(seqs, group, kmer);
         final LongAdder gaps = new LongAdder();
         final int[][] result = new int[seqs.length][];
         IntStream.range(0, seqs.length).parallel().forEach(c
-                -> result[c] = buildBlocks(repeatedWindows(repeated, seqs[c], kmer, gaps), str[c],
-                        seqs[c].length(), kmer, minLenSeq, top, gap));
+                -> {
+            gaps.add(gaps(seqs[c]));
+            result[c] = buildBlocks(windows[c], str[c], seqs[c].length(), kmer, minLenSeq, top, gap);
+        });
         gapsLen = gaps.sum();
         repeatsLen = 0;
         for (int[] u : result) {
@@ -136,34 +138,19 @@ public class MaskingSequence implements RepeatMasker {
         return result;
     }
 
-    // ── Phase 2: coverage ───────────────────────────────────────────────────
-    /**
-     * Marks the windows whose k-mer is repeated: bit i of the result is set when the
-     * k-mer that starts at base i has no gap and is one of {@code repeated}. Adds the
-     * number of gaps and ambiguous bases to {@code gaps}.
-     */
-    private static long[] repeatedWindows(RepeatedKmers repeated, String seq, int kmer, LongAdder gaps) {
+    /** Number of gaps and ambiguous bases. */
+    private static long gaps(String seq) {
         final int len = seq.length();
-        final long[] windows = new long[(len + 63) >>> 6];
-        IntStream.range(0, (len + STRETCH - 1) / STRETCH).parallel().forEach(t -> {
-            final int from = t * STRETCH, to = Math.min(len, from + STRETCH);
-            final RepeatedKmers.Roller roller = new RepeatedKmers.Roller(kmer);
-            for (int i = from, end = (int) Math.min(len, (long) to + kmer - 1); i < end; i++) {
-                if (roller.add(seq.charAt(i)) && repeated.contains(roller.canonical())) {
-                    final int start = i - kmer + 1;
-                    windows[start >>> 6] |= 1L << start;
-                }
-            }
+        return IntStream.range(0, (len + STRETCH - 1) / STRETCH).parallel().mapToLong(t -> {
             int n = 0;
-            for (int i = from; i < to; i++) {
+            for (int i = t * STRETCH, to = Math.min(len, i + STRETCH); i < to; i++) {
                 n += (Tables.dx2[seq.charAt(i)] == 4) ? 1 : 0;
             }
-            gaps.add(n);
-        });
-        return windows;
+            return n;
+        }).sum();
     }
 
-    // ── Phase 3: block building ─────────────────────────────────────────────
+    // ── Block building ─────────────────────────────────────────────
     /**
      * Converts the repeated windows into a list of repeat blocks.
      *
@@ -174,24 +161,87 @@ public class MaskingSequence implements RepeatMasker {
      * half-kmer threshold), which guards against very short spurious signals.
      * Coverage reaches the last base of the last repeated k-mer, so a run ends
      * exactly where the repeat does. Retained runs separated by at most
-     * {@code gap} bases are merged into one block.
+     * {@code gap} bases are merged into one block. The runs are found in many
+     * stretches of the sequence at once, and the one over a border is joined.
      */
     private static int[] buildBlocks(long[] windows, int[] str, int len, int kmer, int minLenSeq, int top, int gap) {
-        final long over = (1L << kmer) - 1;        // the windows that start at the last k bases
+        final int parts = (len + STRETCH - 1) / STRETCH;
+        final int[] firstStr = new int[parts];     // the STR at or after the first base of every stretch
+        for (int t = 0, s = 0; t < parts; t++) {
+            while (s < str.length && str[s] + str[s + 1] <= t * STRETCH) {
+                s += 2;
+            }
+            firstStr[t] = s;
+        }
+        final int[][] runs = new int[parts][];
+        IntStream.range(0, parts).parallel().forEach(t -> runs[t] = runs(windows, str, firstStr[t], len, kmer, top,
+                t * STRETCH, (int) Math.min(len, (t + 1L) * STRETCH)));
+
         int[] blocks = new int[64];                // first and last base of every block
         int n = 0;
+        int start = 0, end = -1, high = 0;         // the run at hand, until it is known that the next one does not continue it
+        for (int t = 0; t <= parts; t++) {
+            final int[] r = (t < parts) ? runs[t] : new int[]{len + 1, len + 1, 0};
+            for (int j = 0; j < r.length; j += 3) {
+                if (r[j] == end) {                 // cut where two stretches meet
+                    end = r[j + 1];
+                    high += r[j + 2];
+                    continue;
+                }
+                // Require at least 2 positions with "high" coverage to confirm.
+                if (high > 1) {
+                    if (n > 0 && start - blocks[n - 1] - 1 <= gap) {
+                        blocks[n - 1] = end - 1;   // Merge with the previous block.
+                    } else {
+                        if (n == blocks.length) {
+                            blocks = Arrays.copyOf(blocks, 2 * n);
+                        }
+                        blocks[n++] = start;
+                        blocks[n++] = end - 1;
+                    }
+                }
+                start = r[j];
+                end = r[j + 1];
+                high = r[j + 2];
+            }
+        }
+
+        // Keep the long ones, as start and length.
+        int kept = 0;
+        for (int b = 0; b < n; b += 2) {
+            final int length = blocks[b + 1] - blocks[b] + 1;
+            if (length > minLenSeq) {
+                blocks[kept++] = blocks[b];
+                blocks[kept++] = length;
+            }
+        }
+        return Arrays.copyOf(blocks, kept);
+    }
+
+    /**
+     * The candidate runs within the bases {@code from .. to - 1}: first base, base behind the last
+     * one, and number of positions above {@code top}. {@code from} is a multiple of 64.
+     *
+     * @param s the STR at or after {@code from} is {@code str[s] .. str[s] + str[s + 1] - 1}
+     */
+    private static int[] runs(long[] windows, int[] str, int s, int len, int kmer, int top, int from, int to) {
+        final long over = (1L << kmer) - 1;        // the windows that start at the last k bases
+        int[] runs = new int[96];
+        int n = 0;
         long recent = 0;                           // bit j: the window that starts j bases back is repeated
+        for (int i = Math.max(0, from - kmer + 1); i < from; i++) {
+            recent = (recent << 1) | (windows[i >>> 6] >>> i & 1);
+        }
         int start = -1, high = 0;                  // of the current run
-        int s = 0;                                 // the STR at or after base i is str[s] .. strEnd - 1
-        int strStart = (str.length > 0) ? str[0] : len, strEnd = (str.length > 0) ? str[0] + str[1] : len;
-        for (int i = 0; i <= len; i++) {
+        int strStart = (s < str.length) ? str[s] : len, strEnd = (s < str.length) ? str[s] + str[s + 1] : len;
+        for (int i = from; i <= to; i++) {
             if (recent == 0 && start < 0 && (i & 63) == 0) {
-                while (i + 64 <= len && windows[i >>> 6] == 0) {
+                while (i + 64 <= to && windows[i >>> 6] == 0) {
                     i += 64;
                 }
             }
             int coverage = 0;
-            if (i < len) {
+            if (i < to) {
                 recent = ((recent << 1) | (windows[i >>> 6] >>> i & 1)) & over;
                 while (i >= strEnd) {
                     s += 2;
@@ -207,31 +257,15 @@ public class MaskingSequence implements RepeatMasker {
                 }
                 high += (coverage > top) ? 1 : 0;
             } else if (start >= 0) {
-                // Require at least 2 positions with "high" coverage to confirm.
-                if (high > 1) {
-                    if (n > 0 && start - blocks[n - 1] - 1 <= gap) {
-                        blocks[n - 1] = i - 1;     // Merge with the previous block.
-                    } else {
-                        if (n == blocks.length) {
-                            blocks = Arrays.copyOf(blocks, 2 * n);
-                        }
-                        blocks[n++] = start;
-                        blocks[n++] = i - 1;
-                    }
+                if (n == runs.length) {
+                    runs = Arrays.copyOf(runs, 2 * n);
                 }
+                runs[n++] = start;
+                runs[n++] = i;
+                runs[n++] = high;
                 start = -1;
             }
         }
-
-        // Keep the long ones, as start and length.
-        int kept = 0;
-        for (int b = 0; b < n; b += 2) {
-            final int length = blocks[b + 1] - blocks[b] + 1;
-            if (length > minLenSeq) {
-                blocks[kept++] = blocks[b];
-                blocks[kept++] = length;
-            }
-        }
-        return Arrays.copyOf(blocks, kept);
+        return Arrays.copyOf(runs, n);
     }
 }

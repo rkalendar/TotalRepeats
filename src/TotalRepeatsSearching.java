@@ -1098,12 +1098,9 @@ public final class TotalRepeatsSearching {
      * falls back to it when no explicit report base is given.
      */
     private void lowercaseAndSaveMsk(int i, String s, int[] u, int[] ssr) throws IOException {
-        int l = s.length();
-        byte[] ci = s.toUpperCase(Locale.ROOT).getBytes();
-        MaskWriter.softMask(ci, u, l);
-        MaskWriter.softMask(ci, ssr, l);
+        byte[] ci = MaskWriter.masked(s, u, ssr);
         filePath = filesPath[i];
-        SavingMask2(i, ci, 0, l);
+        SavingMask2(i, ci, 0, ci.length);
     }
 
     /**

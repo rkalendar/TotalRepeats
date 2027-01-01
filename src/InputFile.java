@@ -53,20 +53,25 @@ final class InputFile {
     }
 
     static BufferedReader lines(InputStream in) throws IOException {
-        final BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.ISO_8859_1));
+        return new BufferedReader(new InputStreamReader(sequences(in), StandardCharsets.ISO_8859_1));
+    }
+
+    /** The bytes of a sequence file, from its first line on; {@code in} is closed if they cannot be read. */
+    static InputStream sequences(InputStream in) throws IOException {
+        final InputStream s = in.markSupported() ? in : new BufferedInputStream(in, BUFFER);
         try {
-            br.mark(3);
-            final int a = br.read();
-            final int b = br.read();
+            s.mark(3);
+            final int a = s.read();
+            final int b = s.read();
             if ((a == 0xFF && b == 0xFE) || (a == 0xFE && b == 0xFF)) {
                 throw new IOException("the file is in UTF-16; save it as UTF-8");
             }
-            if (a != 0xEF || b != 0xBB || br.read() != 0xBF) {     // the mark of UTF-8 is no part of the first line
-                br.reset();
+            if (a != 0xEF || b != 0xBB || s.read() != 0xBF) {     // the mark of UTF-8 is no part of the first line
+                s.reset();
             }
-            return br;
+            return s;
         } catch (IOException | RuntimeException e) {
-            br.close();
+            s.close();
             throw e;
         }
     }
