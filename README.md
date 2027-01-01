@@ -569,7 +569,7 @@ The copies of an element that was active recently are almost identical; old copi
 
 When repeats older than 3–5 % matter, add `-sensitive`, and for the oldest `-amask` as well; for small sequences a smaller `-kmer` helps. Compare genomes only when they were run with the same options. In families of thousands of copies old blocks are found more easily: on human chromosome 22 the largest dispersed family, Alu with 10,031 blocks, has a mean divergence of 10.9 %.
 
-The copies of a tandem array are kept alike in the course of evolution, so their divergence is not their age; the figure shows them apart. The measurement takes 6 s for *Arabidopsis* chromosome 3 (23 Mb) and 31 s for human chromosome 22 (51 Mb).
+The copies of a tandem array are kept alike in the course of evolution, so their divergence is not their age; the figure shows them apart. The measurement takes 3 s for *Arabidopsis* chromosome 3 (23 Mb) and 10 s for human chromosome 22 (51 Mb) with release 4.11.3 on a 4-core desktop computer (Intel Core i5-4570).
 
 ### `-gff3` and `-bed` — Files for Genome Browsers
 
@@ -759,6 +759,15 @@ Release 4.11.1 gains on assemblies of many contigs. This is the assembly of *Dro
 | `-joint -sensitive` | 636 s | 199 s |
 
 With `-Xmx1200m` both releases complete `-joint`, with `-Xmx900m` only 4.11.1. These runs were made on another computer than the times of [`-sensitive`](#-sensitive--finding-old-copies).
+
+Release 4.11.3 gains on long chromosomes and with `-landscape`. These are complete runs on the computer of the times of `-sensitive` (Intel Core i5-4570; `-Xmx6g`; median of three, both releases in turn); all files are the same with both releases, but for the version and the times in the reports:
+
+| Run | Sequence | 4.11.2 | 4.11.3 |
+|---|---|---|---|
+| Human chromosome 1 | 249 Mb | 34 s | 23 s |
+| Human chromosome 22, `-landscape` | 51 Mb | 33 s | 18 s |
+| *Arabidopsis* chromosome 3, `-landscape` | 23 Mb | 9 s | 7 s |
+| *Nomada hirtipes* chromosome 10 | 15 Mb | 4.6 s | 3.9 s |
 
 #### Choosing a measure
 
@@ -1242,6 +1251,12 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 ---
 
 ## Release notes
+
+**4.11.3** — Long chromosomes and `-landscape` are faster. All results are those of 4.11.2.
+
+- *Repeat detection.* A k-mer is marked as repeated where it was counted and no longer looked up in a table, a FASTA file is read in less than half the time, and the blocks and the masks of long sequences are made by all threads. A complete default run on human chromosome 1 (249 Mb) takes 23 s instead of 34 s.
+- *`-landscape`.* Each thread takes the next free family or copy, and the longest copy of a family is no longer aligned to itself where the result is certain beforehand. The measurement takes 10 s instead of 25 s on human chromosome 22, and the complete run 18 s instead of 33 s.
+- *How this was measured.* Both releases ran in turn on one computer (see [Measured runtimes](#measured-runtimes)). All files of 21 runs on human, *Arabidopsis*, *Drosophila*, *Nomada* and *Puccinia* sequences, in different modes, are the same with both releases, but for the times in the reports.
 
 **4.11.2** — The search of `-sensitive` is faster. All results are those of 4.11.1.
 
