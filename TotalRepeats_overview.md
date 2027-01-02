@@ -1,6 +1,6 @@
 # TotalRepeats — general information and workflow
 
-*Reference summary derived from the application source code (release 4.12.0), for the manuscript, users and reviewers. The companion figure is `TotalRepeats_workflow.svg`.*
+*Reference summary derived from the application source code (release 4.13.0), for the manuscript, users and reviewers. The companion figure is `TotalRepeats_workflow.svg`.*
 
 ## Overview
 
@@ -50,6 +50,7 @@ The core run performs four sequential tasks on each input sequence, followed by 
 | `-split` | off | Cut repeat blocks that hold different elements side by side, where the abundance of the k-mers jumps or the members of the family end, so that each element comes into its own family; the mask stays the same. |
 | `-landscape`, `-landscape=N` | off | Kimura divergence of the copies of every family from its consensus (their age), from N copies per family (1000; 0 = all). |
 | `-gff3`, `-bed` | off | Also write the repeat blocks of each annotation table as GFF3 and BED, for genome browsers and bedtools. |
+| `-density`, `-density=<bp>`, `-density=<bp>/<N>` | off / 100 kb | Also write the share of repeats in windows along the sequences of each input file as bedGraph, for genome browsers; with a number behind the slash also that of the STRs and of each of the N largest families. |
 | `-insertions` | off | With `-joint`, `-collate` or `-combinemask`: list the repeats that one genome has and another lacks at the same place. |
 | `-microsat`, `-microsat=10/6/5/5/5/5` | off | Also write a table of the microsatellites of each input file: motif, number of units, place, purity, and the repeat block within 100 bp. In comparative runs also the number of units of each in every genome. The numbers are the fewest units of 1 to 6 bp in a row without an error. |
 | `-nossr` | off | Disable STR / low-complexity detection (on by default). |
@@ -67,6 +68,7 @@ The core run performs four sequential tasks on each input sequence, followed by 
 | Family table | `*.families.tsv` | One row per family: copies, total length, share of the sequence, mean, median and longest length, tandem unit, higher-order repeat. |
 | Age of the repeats | `*.divergence.tsv`, `*.landscape.tsv`, `*.landscape.svg` | With `-landscape`: divergence by family, bases of the sequence by divergence, and their figure. |
 | Browser files | `*.gff3`, `*.bed` | With `-gff3`, `-bed`: the blocks of the annotation table sorted by position. |
+| Density of repeats | `*.density.bedgraph`, `*.density.STR.bedgraph`, `*.density.family_<ClusterID>.bedgraph` | With `-density`: for every window the percentage of its known bases that lie in blocks of the annotation table, STRs included; the other files, for the STRs and the largest families, with `-density=<bp>/<N>`. |
 | Microsatellites | `*.microsat.tsv` | With `-microsat`: one row per tandem repeat with a unit of 1–6 bp, one table per input file. |
 | Alleles of the microsatellites | `*_alleles.tsv` | With `-microsat` in comparative runs: units and place of every locus in each genome, and the number of its alleles. |
 | Family alignments | `*_msa/family_<ClusterID>.fasta`, `*.consensus.fasta` | With `-msa`: one aligned FASTA per family and one consensus record per family. |

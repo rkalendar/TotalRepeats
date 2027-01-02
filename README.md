@@ -47,6 +47,7 @@ TotalRepeats is *self-calibrated, alignment-free discovery and pangenome compari
   - [`-split` — separating composite blocks](#-split--separating-composite-blocks)
   - [`-landscape` — age of the repeats](#-landscape--age-of-the-repeats)
   - [`-gff3` and `-bed` — files for genome browsers](#-gff3-and--bed--files-for-genome-browsers)
+  - [`-density` — share of repeats along the sequences](#-density--share-of-repeats-along-the-sequences)
   - [`-microsat` — table of microsatellites](#-microsat--table-of-microsatellites)
   - [Microsatellites in several genomes](#microsatellites-in-several-genomes)
   - [Clustering measures](#clustering-measures)
@@ -101,7 +102,7 @@ In addition, the `-homology` mode inverts the search to report **unique (single-
 | 📊 **Vector and raster visualization** | PNG and SVG repeat landscapes, annotated maps, and comparative views, with adjustable dimensions (`image=`, `imgx=`) |
 | ⚡ **Deterministic multithreading** | Clustering and annotation run on all cores by default (`-normal` forces one thread) and give **identical, reproducible** output on every run, whatever the thread count |
 | 🔬 **Microsatellite table** | Motif, number of units, place and purity of every microsatellite, and whether a repeat lies beside it, which matters for PCR markers; in a comparison of genomes the number of units in each, which shows the polymorphic loci (`-microsat`) |
-| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (1617 checks) needs only a JDK |
+| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (1739 checks) needs only a JDK |
 | 🏷️ **Provenance** | The release identifier is printed by `-version`, at the start of every run and in the header of every annotation table |
 
 ---
@@ -215,7 +216,7 @@ The script compiles `src/` together with `tests/` and runs `TestRunner`, which p
 each check and exits non-zero if any fails, so it can gate a build or a CI job:
 
 ```
-PASSED  1617 checks in 70 s
+PASSED  1739 checks in 70 s
 ```
 
 | Suite | Checks | Covers |
@@ -236,13 +237,15 @@ PASSED  1617 checks in 70 s
 | `SharedRunsTest` | 32 | the part of a copy that `-contain` finds in the order of the seed: exact, diverged, with insertions and deletions, partial, unrelated; agreement with the plain definition, also when the search stops early, on both strands of a part of a text, and on tandem arrays in long seeds; the parts of a block exclude nothing that is covered; speed on tandem arrays and with a long seed; short and long containers; long rows of shared k-mers on both strands |
 | `SequencesClusteringTest` | 54 | the shared-k-mer screen of the chance floor, the candidate scan with early rejection and `-contain` through its index, each against its plain definition; `-contain` and the default on diverged copies in both orientations, on all threads and on one; the order of the blocks; more blocks than are counted at a time; the table of the families; clustering a part again after blocks were cut, against all of them anew; the vote on the names of the families |
 | `PangenomeAnalysisTest` | 116 | the same report from both ways to compare genomes, trees thousands of levels deep, core / accessory / unique and tier classification, exact rarefaction checked against brute-force enumeration of genome subsets, Heaps' law on open and closed pangenomes, Jaccard / Bray–Curtis, UPGMA on a hand-solved matrix, presence patterns, copy-number statistics, record-to-file grouping, genomic fluidity and Chao2, bootstrap support against an exact probability and on tied trees, the fast distance, tree and number-formatting code against plain implementations |
-| `PngWriterTest` | 33 | figures read back pixel by pixel at every colour depth, the compressed data and its checksum, colours announced or not, recorded resolution, the first use of a font by several threads; blank strips that are not drawn; wide figures drawn in tiles, each as it is in the whole figure |
+| `PngWriterTest` | 35 | figures read back pixel by pixel at every colour depth, the compressed data and its checksum, colours announced or not, recorded resolution, the first use of a font by several threads; blank rows that are not drawn; wide figures drawn in tiles, each as it is in the whole figure |
+| `BlankRowsTest` | 5 | the compressed blank rows of a figure, read back by the JDK for every length of a row, their checksum and size, between other compressed data |
 | `FileQueueTest` | 8 | the files written while the run goes on: all of them, a failure reported as it was, the figures complete |
 | `FamilyAlignerTest` | 35 | optimal scores checked against brute-force Smith–Waterman, the choice among equal alignments, long gaps, the anchored route, rejection of unrelated sequence, stacking, consensus, coordinates on both strands; the parts of an anchored alignment calculated in full; a seed aligned to itself, told without a calculation and calculated; long pairs |
 | `ScoreScanTest` | 15 | the search for the best alignment by antidiagonals against the full calculation: score, ends and way, the first of equal ones; the upper bound of a score; no start of an alignment is passed over; long unrelated sequences and long gaps |
 | `TandemUnitTest` | 44 | the unit of exact and diverged arrays, higher-order repeats, both strands; random sequences, elements with two terminal repeats and dispersed copies are no arrays |
 | `FamilyTableTest` | 9 | the family table against sums made by hand, library names, shares without gaps, the decimal point in every locale |
 | `BrowserTracksTest` | 2 | GFF3 and BED lines of known blocks: coordinates, strands, order, names, escapes |
+| `RepeatDensityTest` | 23 | the windows of `-density` against a count letter by letter: overlapping blocks, gaps, short and long records, several files, the files of the STRs and the largest families, the summary |
 | `MicrosatellitesTest` | 64 | the search of `-microsat` against a plain search for perfect repeats and a full alignment, units of 1–6 bp with errors of every kind, limits, competing motifs, motif classes, long sequences at the borders of the pieces that the threads search, the repeat block beside a locus, tables of several files |
 | `MicrosatelliteAllelesTest` | 63 | the microsatellites of `-microsat` in several genomes: alleles of any length for units of 1–6 bp on both strands, changes within a locus and in a neighbour, gaps, other sequence at the same place, long insertions beside it, the ends of records, loci that not every genome has in its list, random changes in genomes that differ |
 | `RepeatInsertionsTest` | 52 | the repeats of `-insertions`: exact ends and duplicated sites on both strands, places at gaps and at the ends of records, other elements at the same place, elements that moved, random insertions in genomes that differ, and the single-copy anchors and their chains |
@@ -252,7 +255,7 @@ PASSED  1617 checks in 70 s
 | `UngappedExtensionsTest` | 5 | many seeds extended without gaps at a time: the same scores and ends as pair by pair, and which of them go on |
 | `BlockSplitterTest` | 35 | the cutting of `-split`: the place of the cut on both strands, in diverged copies and beside runs of N, whole elements left alone, pieces of one family joined again, as are those of an old copy |
 | `FamilyBordersTest` | 35 | borders that `-split` finds in the members of a family: ends and beginnings at one place, copies that go over it, duplicates, both strands, blocks that end before their element, small families |
-| `CliTest` | 513 | names in other alphabets in every mode, lenient integer parsing, token-based option parsing, `-pangroup=`, the directory output filter, per-record outputs of a multi-FASTA (including too-short and empty records), `-seqshow` sequences, `-extract` file naming, `-msa` outputs, the family table, GFF3 and BED against the annotation table, the same microsatellites in every mode, their alleles in every comparative mode, the `-landscape` tables against the family table, `-sensitive` against the mask and the coverage in every mode, also with a library, the masks and percentages of `-homology` against `-joint`, `-homology=between`, `-insertions` in every comparative mode, `-joint` on one file against the run of its folder, compressed input in every mode, the same files in every system language, file names, masking times and the coverage of all files in combined runs, `-amask`, `-readmask` and `-readgff` against the original run, best library match, exit status |
+| `CliTest` | 605 | names in other alphabets in every mode, lenient integer parsing, token-based option parsing, `-pangroup=`, the directory output filter, per-record outputs of a multi-FASTA (including too-short and empty records), `-seqshow` sequences, `-extract` file naming, `-msa` outputs, the family table, GFF3, BED and the windows of `-density` against the annotation table, the same microsatellites in every mode, their alleles in every comparative mode, the `-landscape` tables against the family table, `-sensitive` against the mask and the coverage in every mode, also with a library, the masks and percentages of `-homology` against `-joint`, `-homology=between`, `-insertions` in every comparative mode, `-joint` on one file against the run of its folder, compressed input in every mode, the same files in every system language, file names, masking times and the coverage of all files in combined runs, `-amask`, `-readmask` and `-readgff` against the original run, best library match, exit status |
 
 A second script, `tools/golden-check.sh`, runs every file-writing mode over deterministic generated genomes and reduces the outputs to a checksum list, so that a refactor can be proven to change no output.
 
@@ -338,6 +341,9 @@ When working with large genomes, allocate additional heap memory using JVM flags
 | `-landscape`, `-landscape=N` | Measure how far the copies of every family have diverged from its consensus, the measure of their age, and draw it (see [`-landscape`](#-landscape--age-of-the-repeats)); N copies per family, 0 = all | Off (1000) |
 | `-gff3` | Also write the repeat blocks as GFF3 for genome browsers (see [`-gff3` and `-bed`](#-gff3-and--bed--files-for-genome-browsers)) | Off |
 | `-bed` | The same as BED | Off |
+| `-density` | Also write the share of repeats in windows of 100 kb along the sequences, as bedGraph for genome browsers (see [`-density`](#-density--share-of-repeats-along-the-sequences)) | Off |
+| `-density=<bp>` | The same in windows of another length, at least 100 bp: `-density=50000`, `50k` or `1m` | `100k` |
+| `-density=100k/10` | The same, and [files for the STRs and for each of the 10 largest families](#-density--share-of-repeats-along-the-sequences); at most 100 families | Off |
 | `-microsat` | Also write a table of the microsatellites with units of 1–6 bp (see [`-microsat`](#-microsat--table-of-microsatellites)); in a comparison of genomes also [the units of each in every genome](#microsatellites-in-several-genomes) | Off |
 | `-microsat=10/6/5/5/5/5` | The same with other limits: the fewest units in a row without an error, for units of 1 to 6 bp | `10/6/5/5/5/5` |
 | `-nossr` | Disable short tandem repeat (STR/SSR) detection | On (detection enabled) |
@@ -346,7 +352,7 @@ When working with large genomes, allocate additional heap memory using JVM flags
 | `-vector` | The default measure: the k-mers that blocks share and their order. Groups size-disparate homologous blocks (a short element within a longer one), diverged copies and reverse-complement copies. Builds a k-mer index costing ~4 bytes per distinct k-mer per block; above 2.1 billion k-mers the 4-mer composition is compared instead. See [Clustering measures](#clustering-measures) | Default measure |
 | `-contain` | The same measure and the same families, but by k-mers whatever their number, which is slow above 2.1 billion. No effect in `-homology`. See [Clustering measures](#clustering-measures) | Not selected |
 | `-help` | Show the usage guide and exit (aliases: `--help`, `-h`, `-?`, `/?`, `/h`, `/help`, and others — see [Basic Syntax](#basic-syntax)) | — |
-| `-version` | Print the release identifier (e.g. `TotalRepeats 4.12.0`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
+| `-version` | Print the release identifier (e.g. `TotalRepeats 4.13.0`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
 
 `-vector` and `-contain` are mutually exclusive; if both are supplied, `-contain` takes precedence. The leading dash is optional and names are case-insensitive: `-kmer=19`, `kmer=19` and `--KMER=19` are equivalent.
 
@@ -599,6 +605,38 @@ The blocks of each annotation table are also written next to it in the formats t
 - **BED.** Nine columns, coordinates counted from 0; forward copies are blue, reverse copies red, STR green and UCRP grey.
 
 In an ordinary run the ClusterIDs of different records of one FASTA file are unrelated: `family_3` of the first chromosome and `family_3` of the second are different families. The options have no effect with `-maskonly`, `-homology` and the utility modes, which write no annotation table.
+
+### `-density` — Share of Repeats along the Sequences
+
+```bash
+java -jar TotalRepeats.jar genome.fasta -density
+```
+
+Shows where repeats are dense, such as around centromeres, and where they are rare. Every sequence is cut into windows of 100 kb that follow each other, and the share of repeats in each is written into one file per input file, `<input>.density.bedgraph`, however many records the file has. IGV, JBrowse and the UCSC Genome Browser show it as a graph along the chromosomes. The option works in every mode that writes annotation tables and changes no other file.
+
+Three windows of *Arabidopsis* chromosome 4, beside the centromere (sequence, start counted from 0, end, percent):
+
+```text
+NC_003075.7  3100000  3200000  57.59
+NC_003075.7  3200000  3300000  86.29
+NC_003075.7  3300000  3400000  50.89
+```
+
+- **What is counted.** The bases in the blocks of the annotation table, STRs included: the lower-case letters of the mask. Blocks that overlap count once. The mean printed at the end is therefore about the sum of the two coverages of the report, by repeats and by STRs.
+- **Gaps.** The value is the percentage of the known bases (A, C, G, T) of the window. A window without any is left out, so that a gap does not look like a place without repeats.
+- **Other windows.** `-density=10k` suits bacteria and single loci, `-density=1m` whole chromosomes of large genomes. The last window ends with the sequence and may be shorter; a contig shorter than a window has one line.
+- **A genome of many sequences.** Add [`-joint`](#-joint-with-one-file-of-many-sequences), so that repeats with one copy per chromosome count, too.
+- **Names.** The sequence is named by the first word of its FASTA header; the genome in the browser must use the same name.
+- **bigWig.** The file has no `track` line, so `bedGraphToBigWig` takes it after sorting: `sort -k1,1 -k2,2n`.
+- **Single families.** `-density=100k/10` also gives one file for the STRs, `<input>.density.STR.bedgraph`, and one for each of the 10 families with most bases, `<input>.density.family_<ClusterID>.bedgraph`. All of them have the same windows. The [family table](#repeat-family-table) tells what a family is: its length, its number of copies and its tandem unit.
+- **Families of several sequences.** With `-joint`, `-collate` and `-combinemask` a family has the same ClusterID everywhere, so there is one file per family and input file, for the families that are the largest in all genomes together. In an ordinary run every record numbers its families anew and has files of its own, `<input>_N.density.family_<ClusterID>.bedgraph`. For a genome of many sequences use `-joint`. Family files of an earlier run are replaced.
+- **Summary.** The number of windows, the mean, the median and the window with the highest share are printed for each file.
+
+In *Arabidopsis* chromosome 4 the mean is 15.6 %, the median 8.0 % and the highest share 86.3 %, at 3.2–3.3 Mb. For human chromosome 1 and all chromosomes of *Arabidopsis*, 4,696 windows in all, the values are those counted from the lower-case letters of the masks.
+
+With `-joint -density=100k/10` single families of the whole genome can be told apart. `family_4`, a satellite with a unit of 178 bp, has 57.2 % of the window at 2.9–3.0 Mb of chromosome 4 and 52.3 % of that at 11.8–11.9 Mb of chromosome 5, both at the centromere, and no more than 1 % of 1,151 of the 1,193 windows. The values of the STRs and of the 10 largest families were compared with the blocks of the BED files for chromosome 10 of two rice cultivars: 5,335 windows, no difference.
+
+A run on human chromosome 1 takes less than half a second longer with the option (4-core laptop, Intel Core i7-7700HQ).
 
 ### `-microsat` — Table of Microsatellites
 
@@ -881,6 +919,17 @@ Release 4.11.5 gains on sequences rich in long repeats, and with `-landscape` an
 | Maize chromosome 10, `-landscape` | 151 Mb | 48 s | 30 s |
 | Human chromosome 22, `-msa` | 51 Mb | 15.7 s | 9.8 s |
 
+Release 4.13.0 gains on files of many sequences, most of all with `-joint`. These are complete runs on the same laptop (`-Xmx4g`; both releases in turn, JVM start-up included; median of three). All files are the same with both releases, but for the version and the times in the reports; the PNG figures are the same pixel by pixel:
+
+| Run | Sequence | 4.12.0 | 4.13.0 |
+|---|---|---|---|
+| *Arabidopsis* in 1940 contigs, `-joint` | 119 Mb | 25 s | 13 s |
+| *Arabidopsis* in 1940 contigs | 119 Mb | 12.8 s | 12.3 s |
+| *Arabidopsis* in 316 contigs, `-joint` | 119 Mb | 12.4 s | 8.1 s |
+| *Arabidopsis* in 316 contigs | 119 Mb | 6.6 s | 6.4 s |
+| *Arabidopsis*, 5 chromosomes, `-joint` | 119 Mb | 6.6 s | 6.6 s |
+| Human chromosome 1 | 249 Mb | 10.7 s | 10.9 s |
+
 #### Choosing a measure
 
 | Situation | Recommended |
@@ -942,17 +991,17 @@ An ordinary run searches every record of a file on its own. A transposon with on
 | One file | Coverage by repeats, ordinary run | With `-joint` | Time, ordinary run | With `-joint` |
 |---|---:|---:|---:|---:|
 | *Arabidopsis*, 5 chromosomes (119 Mb) | 12.4 % | 17.9 % | 5 s | 7 s |
-| The same, cut into 1940 contigs | 5.4 % | 17.9 % | 11 s | 23 s |
+| The same, cut into 1940 contigs | 5.4 % | 17.9 % | 12 s | 13 s |
 | Rice (Nipponbare), 12 chromosomes (373 Mb) | 31.7 % | 46.0 % | 15 s | 28 s |
 
-Times are those of complete runs on a 4-core laptop (Intel Core i7-7700HQ) with `-Xmx4g`; with thousands of contigs most of the time goes into their figures.
+Times are those of complete runs on a 4-core laptop (Intel Core i7-7700HQ) with `-Xmx4g`; with thousands of contigs much of the time goes into writing their files.
 
 | File | Description |
 |---|---|
 | `<file>_N_.gff`, `.png`, `.svg`, `.msk` | Annotation table, figures and mask of record *N* |
 | `<file>_report.gff`, `.svg`, `.families.tsv` | The same for all records together, with one family table |
 
-- **Options** such as `-maskonly`, `-sensitive`, `-split`, `-msa`, `-landscape`, `-gff3` and `-lib=` work as in a run on a folder.
+- **Options** such as `-maskonly`, `-sensitive`, `-split`, `-msa`, `-landscape`, `-gff3`, `-density` and `-lib=` work as in a run on a folder.
 - **Pangenome.** The file is taken for one genome, so there is no pangenome report. If its records are different genomes, such as strains or plasmids, add `-pangroup=record`. `-insertions` always compares the records.
 - **Organelles.** Genomes of plastids and mitochondria are better kept in a file of their own: what has a copy of them in the nucleus is otherwise found as a repeat in both.
 
@@ -1194,6 +1243,7 @@ ATCGATCGATCGATCGATCGATCG...
 | **Family table** | Tab-delimited table (`.families.tsv`) | One row per family: copies, total length, share of the sequence, lengths, tandem unit (see [Repeat Family Table](#repeat-family-table)) |
 | **Age of the repeats** *(with `-landscape`)* | TSV, SVG | Divergence of the copies by family, and the bases by divergence (`.divergence.tsv`, `.landscape.tsv`, `.landscape.svg`) |
 | **Files for browsers** *(with `-gff3`, `-bed`)* | GFF3, BED | The same repeat blocks for IGV, JBrowse, UCSC and bedtools |
+| **Density of repeats** *(with `-density`)* | bedGraph | Percentage of each window along the sequences that is repeats (`.density.bedgraph`); with `-density=100k/10` also that of the STRs and of each of the largest families |
 | **Microsatellites** *(with `-microsat`)* | TSV | Motif, number of units, place and purity of every microsatellite of an input file, and the repeat block beside it (`.microsat.tsv`); in comparative runs also its units and place in every genome (`_alleles.tsv`) |
 | **Masked genome** | FASTA (`.msk`) | Soft-masked sequence (repeats in lowercase), 70 columns per line; the header records the % repeat coverage |
 | **Repeat landscape** | PNG / SVG | Vector and raster visualization of repeat distribution: the all-repeat track, the STR and UCRP tracks, and one row per family with forward copies in blue and reverse-complement copies in red |
@@ -1449,6 +1499,12 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 ## Release notes
 
+**4.13.0** — The share of repeats along the sequences is written for genome browsers, and genomes of thousands of contigs are analysed faster. Runs without the new option give the results of 4.12.0.
+
+- *Density of repeats (`-density`).* A bedGraph file per input file gives the percentage of repeats in windows of 100 kb, or of another length. `-density=100k/10` adds a file for the STRs and one for each of the 10 families with most bases; in a comparison of genomes they are the same families in all of them. See [`-density`](#-density--share-of-repeats-along-the-sequences).
+- *Figures of many contigs.* The blank rows of a PNG figure are neither drawn nor put through the compressor. A complete run with `-joint` on *Arabidopsis* cut into 1940 contigs takes 13 s instead of 25 s. Runs on whole chromosomes take the same time as before.
+- *What is the same.* All 4366 files of 34 runs in different modes, on *Arabidopsis* and rice sequences, are those of 4.12.0, but for the version and the times in the reports. The PNG figures are the same pixel by pixel; those of contigs are up to a tenth smaller.
+
 **4.12.0** — Genomes can be compared place by place: which repeats one has and another lacks, and how many units a microsatellite has in each. There is a table of the microsatellites, and `-joint` also works on one file with many sequences. Runs without the new options give the results of 4.11.5.
 
 - *Insertions (`-insertions`).* With `-joint`, `-collate` or `-combinemask`, a table lists every repeat that one genome has where another has nothing, with its exact ends and its target site duplication, and the state and place in every genome. In genomes made from *Arabidopsis* chromosome 4 that differ in 1 to 10 % of their letters, 99.4 to 97.7 % of the insertions are found. Two whole rice genomes give 18,787. See [`-insertions`](#-insertions--repeats-that-another-genome-lacks).
@@ -1626,13 +1682,13 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 If you use TotalRepeats in your research, please cite the software release you used. The release identifier is printed by `-version` and written into the header of every annotation table, so the version behind any result can always be recovered from the output itself. Machine-readable metadata are in [`CITATION.cff`](CITATION.cff) and [`.zenodo.json`](.zenodo.json).
 
-> Kalendar, R. (2027). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.12.0) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
+> Kalendar, R. (2027). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.13.0) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
 
 ```bibtex
 @software{Kalendar_TotalRepeats_2027,
   author  = {Kalendar, Ruslan},
   title   = {{TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families}},
-  version = {4.12.0},
+  version = {4.13.0},
   year    = {2027},
   url     = {https://github.com/rkalendar/TotalRepeats},
   doi     = {10.5281/zenodo.23729460},
