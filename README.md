@@ -47,12 +47,16 @@ TotalRepeats is *self-calibrated, alignment-free discovery and pangenome compari
   - [`-split` — separating composite blocks](#-split--separating-composite-blocks)
   - [`-landscape` — age of the repeats](#-landscape--age-of-the-repeats)
   - [`-gff3` and `-bed` — files for genome browsers](#-gff3-and--bed--files-for-genome-browsers)
+  - [`-microsat` — table of microsatellites](#-microsat--table-of-microsatellites)
+  - [Microsatellites in several genomes](#microsatellites-in-several-genomes)
   - [Clustering measures](#clustering-measures)
   - [Benchmark: sensitivity and speed on simulated genomes](#benchmark-sensitivity-and-speed-on-simulated-genomes)
   - [Measured runtimes](#measured-runtimes)
   - [Choosing a measure](#choosing-a-measure)
   - [Comparing the comparative modes](#comparing-the-comparative-modes)
+  - [`-joint` with one file of many sequences](#-joint-with-one-file-of-many-sequences)
   - [Pangenome report](#pangenome-report)
+  - [`-insertions` — repeats that another genome lacks](#-insertions--repeats-that-another-genome-lacks)
 - [Input/Output Formats](#inputoutput-formats)
 - [Example Workflows](#example-workflows)
 - [Troubleshooting](#troubleshooting)
@@ -89,14 +93,15 @@ In addition, the `-homology` mode inverts the search to report **unique (single-
 | 🧾 **Family alignments** | Optional (`-msa`): every family aligned to its seed, with a consensus sequence per family, ready for tree building or for use as a library |
 | 🧮 **Family summary** | For every family: copies, length, share of the sequence and, when it stands in tandem, the length of the unit and of the higher-order repeat — satellites are seen without a separate program (see [Repeat Family Table](#repeat-family-table)) |
 | 🧬 **Comparative analysis** | Analyse multiple genomes or assemblies simultaneously with synchronized repeat clustering: the same family keeps the same `ClusterID`, colour and label in every per-file and combined report |
-| 🔀 **Polymorphism detection** | Identify repeat presence/absence polymorphisms between genomes (intra- or interspecific) without whole-genome alignment |
+| 🔀 **Polymorphism detection** | Repeats that one genome has and another lacks at the same place, with exact ends and target site duplications (`-insertions`), without whole-genome alignment |
 | 🧩 **Pangenome analysis** | Core / soft-core / shell / cloud family classification, exact rarefaction curves with a Heaps' law openness estimate, Jaccard and Bray–Curtis genome distances with a UPGMA tree, presence patterns, copy-number variation, copy-number and bp matrices and a summary figure — from every comparative mode (`-collate`, `-joint`, `-combinemask`) |
 | 🗄️ **Pangenome-scale inputs** | Comparative analysis is not limited by the ~2.1 GB single-sequence cap — inputs are concatenated virtually and addressed with 64-bit coordinates |
 | 📚 **External annotation** | Name repeat families against Repbase, Dfam/FamDB, or a custom species-specific library (optional) |
 | 🔎 **Unique sequence** | `-homology` masks all homologous sequence within and between genomes and keeps what is single-copy; `-extunique` extracts those regions |
 | 📊 **Vector and raster visualization** | PNG and SVG repeat landscapes, annotated maps, and comparative views, with adjustable dimensions (`image=`, `imgx=`) |
 | ⚡ **Deterministic multithreading** | Clustering and annotation run on all cores by default (`-normal` forces one thread) and give **identical, reproducible** output on every run, whatever the thread count |
-| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (1258 checks) needs only a JDK |
+| 🔬 **Microsatellite table** | Motif, number of units, place and purity of every microsatellite, and whether a repeat lies beside it, which matters for PCR markers; in a comparison of genomes the number of units in each, which shows the polymorphic loci (`-microsat`) |
+| 📦 **Zero dependencies** | One JAR, Java 26+, nothing else; the test suite (1617 checks) needs only a JDK |
 | 🏷️ **Provenance** | The release identifier is printed by `-version`, at the start of every run and in the header of every annotation table |
 
 ---
@@ -210,7 +215,7 @@ The script compiles `src/` together with `tests/` and runs `TestRunner`, which p
 each check and exits non-zero if any fails, so it can gate a build or a CI job:
 
 ```
-PASSED  1258 checks in 57 s
+PASSED  1617 checks in 70 s
 ```
 
 | Suite | Checks | Covers |
@@ -223,6 +228,7 @@ PASSED  1258 checks in 57 s
 | `LongCountSetTest` | 33 | saturating counts, the bit-49 packing and its k ≤ 21 bound, pruning |
 | `RepeatedKmersTest` | 21 | the windows with repeated k-mers, as the masker marks them, against a plain count of both strands, in one pass and in several; the k-mers that two groups of sequences have in common; thousands of short and empty sequences; very frequent k-mers, and thousands whose hash begins alike; the STR scan against the words counted window by window |
 | `MaskResultTest` | 23 | block extraction, length filtering, STR exclusion, the stretches of `-extunique` and the N in them, letter-range boundaries |
+| `RecordBlocksTest` | 7 | the blocks of each record of a combined run against a search through all blocks: empty records, blocks at the ends of records, positions beyond 2.1 Gb |
 | `MaskWriterTest` | 3 | the mask files of the combined runs against a plain definition of the format, at lengths around a line and around the pieces in which they are written; the masks of short and long sequences with blocks that overlap |
 | `MaskingSequenceTest` | 18 | exact block ends, also at the end of a sequence, the effect of `gap=`, agreement with a plain count of both strands for k = 9–21, blocks over the borders of the stretches in which they are built, and STRs that are found while the k-mers are counted |
 | `MaskingPairwiseAlignmentSequenceTest` | 22 | the `-amask` masker: exact block ends, inverted and diverged copies in full, extension to both sides, `gap=`, STR exclusion, gap counts, comparison between sequences |
@@ -237,13 +243,16 @@ PASSED  1258 checks in 57 s
 | `TandemUnitTest` | 44 | the unit of exact and diverged arrays, higher-order repeats, both strands; random sequences, elements with two terminal repeats and dispersed copies are no arrays |
 | `FamilyTableTest` | 9 | the family table against sums made by hand, library names, shares without gaps, the decimal point in every locale |
 | `BrowserTracksTest` | 2 | GFF3 and BED lines of known blocks: coordinates, strands, order, names, escapes |
+| `MicrosatellitesTest` | 64 | the search of `-microsat` against a plain search for perfect repeats and a full alignment, units of 1–6 bp with errors of every kind, limits, competing motifs, motif classes, long sequences at the borders of the pieces that the threads search, the repeat block beside a locus, tables of several files |
+| `MicrosatelliteAllelesTest` | 63 | the microsatellites of `-microsat` in several genomes: alleles of any length for units of 1–6 bp on both strands, changes within a locus and in a neighbour, gaps, other sequence at the same place, long insertions beside it, the ends of records, loci that not every genome has in its list, random changes in genomes that differ |
+| `RepeatInsertionsTest` | 52 | the repeats of `-insertions`: exact ends and duplicated sites on both strands, places at gaps and at the ends of records, other elements at the same place, elements that moved, random insertions in genomes that differ, and the single-copy anchors and their chains |
 | `RepeatDivergenceTest` | 39 | divergence of copies: Kimura's formula, families calculated by hand, copies of known age on both strands, samples, the order of the families, arrays of very different length, the figure |
 | `FamilySearchTest` | 69 | the search of `-sensitive`: old copies on both strands, scores and ends against brute force, no matches by chance, how blocks are added and extended, the elements of a library and the families they make; many records searched together; many consensuses searched at once or in parts; the index of seeds, and the seeds worth an extension, side by side and one by one |
 | `GappedExtensionsTest` | 28 | many alignments with gaps calculated at a time: the same scores and ends as one by one, for unrelated, close, old and simple sequences, at the ends of text and consensuses; seeds in an alignment that the search has forgotten by then |
 | `UngappedExtensionsTest` | 5 | many seeds extended without gaps at a time: the same scores and ends as pair by pair, and which of them go on |
 | `BlockSplitterTest` | 35 | the cutting of `-split`: the place of the cut on both strands, in diverged copies and beside runs of N, whole elements left alone, pieces of one family joined again, as are those of an old copy |
 | `FamilyBordersTest` | 35 | borders that `-split` finds in the members of a family: ends and beginnings at one place, copies that go over it, duplicates, both strands, blocks that end before their element, small families |
-| `CliTest` | 340 | names in other alphabets in every mode, lenient integer parsing, token-based option parsing, `-pangroup=`, the directory output filter, per-record outputs of a multi-FASTA (including too-short and empty records), `-seqshow` sequences, `-extract` file naming, `-msa` outputs, the family table, GFF3 and BED against the annotation table, the `-landscape` tables against the family table, `-sensitive` against the mask and the coverage in every mode, also with a library, the masks and percentages of `-homology` against `-joint`, `-homology=between`, compressed input in every mode, the same files in every system language, file names, masking times and the coverage of all files in combined runs, `-amask`, `-readmask` and `-readgff` against the original run, best library match, exit status |
+| `CliTest` | 513 | names in other alphabets in every mode, lenient integer parsing, token-based option parsing, `-pangroup=`, the directory output filter, per-record outputs of a multi-FASTA (including too-short and empty records), `-seqshow` sequences, `-extract` file naming, `-msa` outputs, the family table, GFF3 and BED against the annotation table, the same microsatellites in every mode, their alleles in every comparative mode, the `-landscape` tables against the family table, `-sensitive` against the mask and the coverage in every mode, also with a library, the masks and percentages of `-homology` against `-joint`, `-homology=between`, `-insertions` in every comparative mode, `-joint` on one file against the run of its folder, compressed input in every mode, the same files in every system language, file names, masking times and the coverage of all files in combined runs, `-amask`, `-readmask` and `-readgff` against the original run, best library match, exit status |
 
 A second script, `tools/golden-check.sh`, runs every file-writing mode over deterministic generated genomes and reduces the outputs to a checksum list, so that a refactor can be proven to change no output.
 
@@ -284,7 +293,7 @@ java -Xms16g -Xmx32g -jar TotalRepeats.jar /path/to/genomes/ -collate
 java [JVM flags] -jar TotalRepeats.jar <input_file_or_directory> [options]
 ```
 
-- **Input** can be a single FASTA file or a directory containing multiple genomes. It must be the **first** argument. The comparative modes (`-collate`, `-joint`, `-combinemask`, `-homology`) act only on a **directory**; given a single file they print a warning and a normal analysis of that file is performed. When the input is a directory, files that TotalRepeats itself produced are skipped rather than re-analysed, so a folder can be re-run safely after an earlier run wrote its results there. The test is mode-aware: `.msk` files are still read by `-readmask`, `-extunique` and `-combinemask`, and `.gff` files by `-readgff`; images and pangenome reports are never treated as input. The number skipped is reported at the start of the run.
+- **Input** can be a single FASTA file or a directory containing multiple genomes. It must be the **first** argument. The comparative modes (`-collate`, `-joint`, `-combinemask`, `-homology`) act on a **directory**; only `-joint` also takes a single file of many sequences (see [One file of many sequences](#-joint-with-one-file-of-many-sequences)). Given a single file, the others print a warning and a normal analysis of that file is performed. When the input is a directory, files that TotalRepeats itself produced are skipped rather than re-analysed, so a folder can be re-run safely after an earlier run wrote its results there. The test is mode-aware: `.msk` files are still read by `-readmask`, `-extunique` and `-combinemask`, and `.gff` files by `-readgff`; images and pangenome reports are never treated as input. The number skipped is reported at the start of the run.
 - **Options** follow the input path and may be given in any order. Each argument is parsed as a single token and matched exactly: names are case-insensitive and a leading dash is optional (`joint`, `-joint`, and `--joint` are equivalent). An unrecognised option is reported on stderr and skipped. A path that happens to contain an option name (a folder called `joint_genomes`, say) is never mistaken for an option.
 - **Output folder** is set with `-out=<path>` (default: the input file's folder). There is no positional output argument.
 - No additional dependencies are required.
@@ -329,13 +338,15 @@ When working with large genomes, allocate additional heap memory using JVM flags
 | `-landscape`, `-landscape=N` | Measure how far the copies of every family have diverged from its consensus, the measure of their age, and draw it (see [`-landscape`](#-landscape--age-of-the-repeats)); N copies per family, 0 = all | Off (1000) |
 | `-gff3` | Also write the repeat blocks as GFF3 for genome browsers (see [`-gff3` and `-bed`](#-gff3-and--bed--files-for-genome-browsers)) | Off |
 | `-bed` | The same as BED | Off |
+| `-microsat` | Also write a table of the microsatellites with units of 1–6 bp (see [`-microsat`](#-microsat--table-of-microsatellites)); in a comparison of genomes also [the units of each in every genome](#microsatellites-in-several-genomes) | Off |
+| `-microsat=10/6/5/5/5/5` | The same with other limits: the fewest units in a row without an error, for units of 1 to 6 bp | `10/6/5/5/5/5` |
 | `-nossr` | Disable short tandem repeat (STR/SSR) detection | On (detection enabled) |
 | `-maskonly` | Generate only the masked FASTA (skip clustering/annotation). Also with `-collate` and `-joint`; with `-joint` the files are masked by their shared k-mer table | Off |
 | `-normal` | Use single-threaded clustering (multithreaded is the default) | Off |
 | `-vector` | The default measure: the k-mers that blocks share and their order. Groups size-disparate homologous blocks (a short element within a longer one), diverged copies and reverse-complement copies. Builds a k-mer index costing ~4 bytes per distinct k-mer per block; above 2.1 billion k-mers the 4-mer composition is compared instead. See [Clustering measures](#clustering-measures) | Default measure |
 | `-contain` | The same measure and the same families, but by k-mers whatever their number, which is slow above 2.1 billion. No effect in `-homology`. See [Clustering measures](#clustering-measures) | Not selected |
 | `-help` | Show the usage guide and exit (aliases: `--help`, `-h`, `-?`, `/?`, `/h`, `/help`, and others — see [Basic Syntax](#basic-syntax)) | — |
-| `-version` | Print the release identifier (e.g. `TotalRepeats 4.11.5`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
+| `-version` | Print the release identifier (e.g. `TotalRepeats 4.12.0`) and exit (aliases: `--version`, `-v`). The same identifier is printed at the start of every run and written into the header of every annotation table | — |
 
 `-vector` and `-contain` are mutually exclusive; if both are supplied, `-contain` takes precedence. The leading dash is optional and names are case-insensitive: `-kmer=19`, `kmer=19` and `--KMER=19` are equivalent.
 
@@ -344,11 +355,12 @@ When working with large genomes, allocate additional heap memory using JVM flags
 | Option | Description |
 |---|---|
 | `-collate` 📁 | Comparative analysis — each file is masked on its own, then all files are clustered jointly. Produces per-file reports, a combined report, and a pangenome report (see [Comparing the comparative modes](#comparing-the-comparative-modes)) |
-| `-joint` 📁 | Comparative analysis where all files share one k-mer table — a repeat whose copies lie in different files is detected — then clustered jointly. Produces per-file reports, a combined report and a pangenome report |
+| `-joint` 📁 | Comparative analysis where all files share one k-mer table — a repeat whose copies lie in different files is detected — then clustered jointly. Produces per-file reports, a combined report and a pangenome report. With a single file, the same for its sequences (see [One file of many sequences](#-joint-with-one-file-of-many-sequences)) |
 | `-combinemask` 📁 | Comparative analysis starting from previously soft-masked (`.msk`) files — synchronized clustering across files for masking-mode comparison and pangenome studies. Produces per-file reports, a combined report, and a pangenome report; no per-file masked FASTA |
 | `-homology` 📁 | Mask all homologous regions within and between the files to reveal the sequence unique to each |
 | `-homology=between` 📁 | Mask only what other files have too; the repeats of one genome stay unmasked (see [`-homology`](#-homology--homology-masking)) |
-| `-pangroup=<file\|record>` | What one *genome* is in the pangenome report of the three comparative modes: all records of an input file together (`file`, the default — a multi-chromosome assembly stays one genome) or every FASTA record on its own (`record`). See [Pangenome report](#pangenome-report) |
+| `-insertions` 📁 | With `-joint`, `-collate` or `-combinemask`: list the repeats that one genome has and another lacks at the same place (see [`-insertions`](#-insertions--repeats-that-another-genome-lacks)) |
+| `-pangroup=<file\|record>` | What one *genome* is for `-insertions`, for the alleles of `-microsat` and in the pangenome report of the three comparative modes: all records of an input file together (`file`, the default — a multi-chromosome assembly stays one genome) or every FASTA record on its own (`record`). See [Pangenome report](#pangenome-report) |
 | `-amask` | Mask by seed-and-extend pairwise comparison of repeated k-mer occurrences instead of k-mer coverage: diverged copies are masked in full, not only where they share k-mers (slower). Also with `-collate`, `-joint` and `-homology`. With `-contain` the copies masked in full are also gathered best (see [Benchmark](#benchmark-sensitivity-and-speed-on-simulated-genomes)). Compares at most 2.1 Gb at once |
 | `-readmask` | Import an existing soft-masked FASTA (one or more records) for clustering, annotation, and visualization without re-masking |
 | `-readgff` | Import an annotation table written by TotalRepeats and redraw the figures |
@@ -358,7 +370,7 @@ When working with large genomes, allocate additional heap memory using JVM flags
 | `-out=<path>` | Path to output folder (default: the input file's folder) |
 | `-lib=<path>` (alias `-ref=<path>`) | Annotate repeat families with an external library (Repbase, Dfam, or custom FASTA); with `-sensitive`, also find its elements |
 
-> 📁 **These four modes require a directory as input.** Comparative analysis is only triggered when the first argument is a folder; if it is a single file, the flag is ignored without a warning and an ordinary single-file analysis is run — even when that file holds many FASTA records. To compare the records of one multi-entry FASTA, split it first with `-extract` and point TotalRepeats at the resulting folder.
+> 📁 **These modes require a directory as input**, except `-joint`. If the first argument is a single file, the flag is ignored with a warning and an ordinary single-file analysis is run, in which every FASTA record is searched on its own. With `-joint` the records of one file are searched together (see [One file of many sequences](#-joint-with-one-file-of-many-sequences)). For the other modes, split the file first with `-extract` and point TotalRepeats at the resulting folder.
 
 ---
 
@@ -587,6 +599,81 @@ The blocks of each annotation table are also written next to it in the formats t
 - **BED.** Nine columns, coordinates counted from 0; forward copies are blue, reverse copies red, STR green and UCRP grey.
 
 In an ordinary run the ClusterIDs of different records of one FASTA file are unrelated: `family_3` of the first chromosome and `family_3` of the second are different families. The options have no effect with `-maskonly`, `-homology` and the utility modes, which write no annotation table.
+
+### `-microsat` — Table of Microsatellites
+
+```bash
+java -jar TotalRepeats.jar genome.fasta -microsat
+```
+
+All microsatellites, tandem repeats with a unit of 1–6 bp, are written into one table per input file, `<input>.microsat.tsv`, however many records the file has. The option works in every mode that writes annotation tables and changes no other file. The STR blocks of the annotation table are something else: stretches of low complexity of 50 bp or more, with or without a clear unit. Most microsatellites are shorter.
+
+| Column | Description |
+|---|---|
+| **Seqid**, **Start**, **Stop**, **Length** | The place; coordinates are 1-based and inclusive |
+| **Unit** | Length of the unit, 1–6 bp |
+| **Motif** | The unit as it begins at **Start** |
+| **Class** | The same motif whatever its first base and strand: `AC` stands for `AC`, `CA`, `GT` and `TG` |
+| **Units** | Length divided by the unit |
+| **PerfectUnits** | Whole units in the longest stretch without an error |
+| **Purity** | Share of the bases that fit the motif, % |
+| **ClusterID**, **Repeat** | The repeat block that holds the microsatellite or lies within 100 bp of it, as in the annotation table; empty if there is none |
+
+Three rows of human chromosome 1:
+
+```
+Seqid  Start    Stop     Length  Unit  Motif  Class  Units  PerfectUnits  Purity  ClusterID  Repeat
+chr1   54713    54774    62      4     TTTC   AAAG   15.5   15            100.0
+chr1   759447   759498   52      2     AC     AC     26.0   21            98.1    322        CRP
+chr1   4943723  4943791  69      4     GATA   AGAT   17.3   12            98.6
+```
+
+- **What is listed.** A microsatellite has at least 10 units of 1 bp, 6 of 2 bp or 5 of 3–6 bp in a row without an error; these are also the default limits of the program MISA. From there it goes on to both sides over single errors, as long as the bases that fit outweigh them (+1 for a base that fits, −5 for an error). Where two motifs compete for the same bases, the better one is listed; neighbours may share a few bases.
+- **Other limits.** `-microsat=12/8/6/5/5/5` sets the fewest units for units of 1, 2, 3, 4, 5 and 6 bp; 0 leaves a length out. The least values are 6/3/3/3/3/3. Commas work as well, but PowerShell then needs quotes around the option.
+- **Candidates for markers.** An empty **ClusterID** means that no repeat was found in the microsatellite or within 100 bp of it, so there is place for primers in unique sequence. On human chromosome 1 this is true of 18,567 of the 38,751 microsatellites with units of 2–6 bp. For a whole genome use `-joint`, so that repeats with one copy per chromosome count too. One sequence does not tell how polymorphic a locus is: that takes PCR or [several genomes](#microsatellites-in-several-genomes).
+- **Summary.** The number of microsatellites, their density per Mb, their share of the sequence without gaps and the numbers by length of the unit are printed for each file.
+
+**Accuracy.** On human chromosome 22 a plain search finds 23,493 repeats without an error within these limits. All are in the table, 23,485 as loci of their own unit and 8 within a better one. A full alignment of each of the 22,688 loci with its motif gives the same score. The forensic markers D16S539, D18S51 and D22S1045 and the CAG repeat of the *HTT* gene are at their known places with the known motifs.
+
+**Time.** The search takes less than a second for human chromosome 1 (230 Mb) on a 4-core laptop (Intel Core i7-7700HQ); it does not show in the time of a whole run. For an assembly of 1940 contigs (119 Mb) the run takes about 1 s longer.
+
+### Microsatellites in Several Genomes
+
+```bash
+java -jar TotalRepeats.jar genomes/ -joint -microsat
+```
+
+With `-joint`, `-collate` or `-combinemask`, `-microsat` also finds every microsatellite in the other genomes and writes how many units it has there: `<report>_alleles.tsv`. A genome is what it is in the [pangenome report](#pangenome-report): an input file with all its records, or a record with `-pangroup=record`. Put all chromosomes of a genome into one file.
+
+| Column | Description |
+|---|---|
+| **ID** | Number of the locus |
+| **Genome**, **Seqid**, **Start**, **Stop**, **Length** | The place in the first genome that has the locus in its own table |
+| **Unit**, **Motif**, **Class**, **Units**, **Purity**, **ClusterID**, **Repeat** | As in the table of that genome |
+| **Known** | Number of genomes in which the place is known |
+| **Alleles** | Number of different lengths in these genomes; 1 = not polymorphic here |
+| **MinUnits**, **MaxUnits** | The shortest and the longest allele, in units |
+| one column per genome | Units of the locus in this genome, `?` if unknown |
+| `<genome>:site` | Its place as `record:start-stop`; `record:position`, the last base before it, if nothing of the repeat is there; `-` if unknown |
+
+Three rows for chromosome 10 of four rice cultivars, without some of the columns:
+
+```
+Seqid       Start    Stop     Motif  Units  Known  Alleles  MinUnits  MaxUnits  Minghui63  Nipponbare  RPBio226  Shuhui498
+CM003931.2  1908294  1908313  CGG    6.7    4      4        4.7       7.7       6.7        5.7         7.7       4.7
+CM003931.2  2526494  2526533  CCT    13.3   4      4        9.3       13.3      13.3       9.3         12.3      11.3
+CM003931.2  4434512  4434554  AGA    14.3   4      4        9.3       22.3      14.3       9.3         16.3      22.3
+```
+
+- **What is listed.** Every microsatellite that at least one genome has in its table, if its place is known in another genome, too. It is listed once. The other genomes may have any number of units there, also fewer than the limits of `-microsat`, or none.
+- **How the place is found.** Single-copy sequence that two genomes have in common in the same order, on either strand, leads to the place. There the microsatellite is aligned with 40 bp on both sides of it. In the alignment whole units are gained or lost at a small cost, other gaps at a high one, so that a change of length comes into the repeat that has changed even if two repeats stand side by side.
+- **Unknown (`?`).** The genome lacks the surroundings of the locus, they differ too much (less than about three bases in four are alike), there is something else in its place, a gap of the assembly is in it or beside it, or less than 20 bp are left up to the end of the record. Loci longer than about 1900 bp are not compared.
+- **Polymorphic markers.** Take rows with **Alleles** above 1 and **Known** equal to the number of genomes; an empty **ClusterID** means that no repeat is within 100 bp. Microsatellites with units of 1 bp differ most, but sequencing errors change their length, too. Differences in length can also come from a change that is not a whole unit; **Units** then has another fraction.
+- **Summary.** The number of loci, how many are known in all genomes and how many differ in length, in all and by length of the unit, are printed.
+
+**Accuracy.** In a copy of Arabidopsis chromosome 4 in which 2,936 of 7,558 microsatellites had got longer or shorter by 1–12 units, all loci were found again on either strand, 99.8 % of them with the right length. With 1, 3 and 10 % of other differences between the two sequences the length is right for 99.4, 98.9 and 95.0 %. On chromosome 10 of the rice cultivars the table was compared with the distance between the 30 bp on both sides of a locus, where these occur once in each genome: of 4,182 loci without another repeat beside them 99.2 % have the same length. Most of the others have another base at the edge of the repeat, which the table does not count as part of it.
+
+**Time.** For chromosome 10 of the four cultivars (95 Mb; 10,100 loci, 6,461 of them known in all four and 6,857 with different lengths) the comparison takes 4 of 19 s on the same laptop, for two whole rice genomes (763 Mb; 133,785 loci) 20 s.
 
 ### Clustering measures
 
@@ -834,7 +921,7 @@ The library only names the families that were found. To find its elements as wel
 
 ### Comparing the comparative modes
 
-All three comparative modes cluster repeats *jointly* across the input files, and all three produce per-file reports, a combined report, and a pangenome report. All three — like `-homology` — require the input path to be a **directory**; passed a single file, they print a warning and the file is analysed as usual. They differ mainly in how repeats are detected and in which per-file files are written:
+All three comparative modes cluster repeats *jointly* across the input files, and all three produce per-file reports, a combined report, and a pangenome report. All three — like `-homology` — work on a **directory**; `-joint` also takes [one file of many sequences](#-joint-with-one-file-of-many-sequences), while the others print a warning and analyse a single file as usual. They differ mainly in how repeats are detected and in which per-file files are written:
 
 | Mode | Repeat detection | Combined image | Per-file outputs | Pangenome | Typical use |
 |---|---|---|---|---|---|
@@ -843,6 +930,31 @@ All three comparative modes cluster repeats *jointly* across the input files, an
 | `-combinemask` | repeats read from existing soft-masked (`.msk`) files, then joint clustering | SVG | Annotation table · PNG · SVG | ✅ | Masking-mode comparison / pangenome studies |
 
 > All three handle a *pangenome* input larger than ~2.1 GB — see [Release notes](#release-notes). The combined (cross-file) image is SVG in every mode; per-file images are PNG **and** SVG.
+
+### `-joint` with One File of Many Sequences
+
+```bash
+java -Xms8g -Xmx16g -jar TotalRepeats.jar genome.fasta -joint
+```
+
+An ordinary run searches every record of a file on its own. A transposon with one copy on each of five chromosomes is then not found, and in a draft assembly of thousands of contigs most repeats are missed. With `-joint` all records of the file are searched with one k-mer table and clustered together: a repeat is found wherever its copies are, and a family has the same `ClusterID` in all records.
+
+| One file | Coverage by repeats, ordinary run | With `-joint` | Time, ordinary run | With `-joint` |
+|---|---:|---:|---:|---:|
+| *Arabidopsis*, 5 chromosomes (119 Mb) | 12.4 % | 17.9 % | 5 s | 7 s |
+| The same, cut into 1940 contigs | 5.4 % | 17.9 % | 11 s | 23 s |
+| Rice (Nipponbare), 12 chromosomes (373 Mb) | 31.7 % | 46.0 % | 15 s | 28 s |
+
+Times are those of complete runs on a 4-core laptop (Intel Core i7-7700HQ) with `-Xmx4g`; with thousands of contigs most of the time goes into their figures.
+
+| File | Description |
+|---|---|
+| `<file>_N_.gff`, `.png`, `.svg`, `.msk` | Annotation table, figures and mask of record *N* |
+| `<file>_report.gff`, `.svg`, `.families.tsv` | The same for all records together, with one family table |
+
+- **Options** such as `-maskonly`, `-sensitive`, `-split`, `-msa`, `-landscape`, `-gff3` and `-lib=` work as in a run on a folder.
+- **Pangenome.** The file is taken for one genome, so there is no pangenome report. If its records are different genomes, such as strains or plasmids, add `-pangroup=record`. `-insertions` always compares the records.
+- **Organelles.** Genomes of plastids and mitochondria are better kept in a file of their own: what has a copy of them in the nucleus is otherwise found as a repeat in both.
 
 ### `-collate` — Comparative Analysis
 
@@ -871,10 +983,12 @@ java -Xms16g -Xmx32g -jar TotalRepeats.jar /path/to/sequences/ -collate
 | `<report>_pangenome_distance.tsv` | Square Jaccard-distance matrix between genomes |
 | `<report>_pangenome.nwk` | UPGMA tree of the genomes (Newick, with branch lengths) |
 | `<report>_pangenome.svg` | Four-panel pangenome figure |
+| `<report>_insertions.tsv` | With `-insertions`: the repeats that a genome lacks (see [`-insertions`](#-insertions--repeats-that-another-genome-lacks)) |
+| `<report>_alleles.tsv` | With `-microsat`: the units of every microsatellite in each genome (see [Microsatellites in several genomes](#microsatellites-in-several-genomes)) |
 
 ### Pangenome report
 
-Every multi-genome comparative run (`-collate`, `-joint`, `-combinemask`) ends with a pangenome analysis of the jointly clustered repeat families. A **genome** is, by default, one input file: all records of a multi-record FASTA — chromosomes, contigs, plasmids — are counted together, so a folder of assemblies compares assemblies, not chromosomes. Pass `-pangroup=record` to treat every FASTA record as a genome instead (a folder holding a single multi-record file falls back to this automatically, since one file is no pangenome). Each family (`CRP` cluster, with its `ClusterID` as in the `.gff`) is mapped back to the genomes it occurs in, giving a copy-number profile over the genomes; `UCRP` and `STR` content is reported per genome as aggregates. From the profiles the report derives:
+Every multi-genome comparative run (`-collate`, `-joint`, `-combinemask`) ends with a pangenome analysis of the jointly clustered repeat families. A **genome** is, by default, one input file: all records of a multi-record FASTA — chromosomes, contigs, plasmids — are counted together, so a folder of assemblies compares assemblies, not chromosomes. Pass `-pangroup=record` to treat every FASTA record as a genome instead (a folder holding a single multi-record file falls back to this automatically, since one file is no pangenome; when the input is a file itself, the report is written only with this option). Each family (`CRP` cluster, with its `ClusterID` as in the `.gff`) is mapped back to the genomes it occurs in, giving a copy-number profile over the genomes; `UCRP` and `STR` content is reported per genome as aggregates. From the profiles the report derives:
 
 - **Classification.** Each family is **core** (present in *all* genomes), **accessory** (in some) or **unique** (in exactly one). Because these three classes get coarse once the genome count grows, every family also carries the four-tier label used by bacterial pangenome tools: **core** ≥ 99 % of genomes, **soft-core** 95–99 %, **shell** 15–95 %, **cloud** < 15 %.
 - **Family frequency spectrum** — the number (and bp) of families present in exactly *k* genomes: the classic U-shaped pangenome curve.
@@ -889,6 +1003,56 @@ Every multi-genome comparative run (`-collate`, `-joint`, `-combinemask`) ends w
 `<report>_pangenome.txt` is the human-readable summary of all of the above. `<report>_pangenome.tsv` is a machine-readable matrix with one row per family (plus an `STR` and a `UCRP` aggregate row) and one column per genome holding the copy number; it keeps the column layout of earlier releases and appends `Tier`, `Pattern`, `MinCopies`, `MaxCopies`, `MeanCopies` and `CV`. `<report>_pangenome_bp.tsv` holds the same matrix in covered bp. The figure `<report>_pangenome.svg` shows the rarefaction curves with the Heaps' exponent, the frequency spectrum, the per-genome composition, and a families × genomes presence/absence map under the UPGMA tree (when there are more families than drawable rows, consecutive families are binned and cell opacity shows the fraction present). All numbers use `.` as the decimal separator regardless of the system locale.
 
 > **What counts as a family.** A repeat is detected only where it has at least two copies in the search space — per record in `-collate` and `-combinemask`, across the whole set in `-joint`. Single-copy sequence that two genomes merely share therefore does not form a family and is not part of this pangenome; use `-homology` to mask shared sequence directly.
+
+### `-insertions` — Repeats That Another Genome Lacks
+
+```bash
+java -Xms8g -Xmx16g -jar TotalRepeats.jar /path/to/genomes/ -joint -insertions
+```
+
+The pangenome report compares how many copies of a family the genomes have. This option compares the places: it lists every repeat that one genome has where another has nothing, with its exact ends. Recent transposition, lines and strains that differ by single elements, and loci for PCR markers can be read from the table. It works with `-joint`, `-collate` and `-combinemask`; no other file changes. `-joint` is the best choice, because it also finds repeats with a single copy in each genome.
+
+The table `<report>_insertions.tsv` has one row per insertion:
+
+| Column | Description |
+|---|---|
+| **ID** | Number of the row |
+| **Genome**, **Seqid**, **Start**, **Stop**, **Length** | The piece and a genome that has it; the first one if there are several. Coordinates are 1-based and inclusive |
+| **ClusterID**, **Repeat**, **Strand** | The family with most bases in the piece, as in the annotation table |
+| **RepeatPercent** | Share of the piece that is repeats, STRs not counted; pieces with less than 50 % are not listed |
+| **Families** | All families in the piece with their bases, as `ClusterID:bp` |
+| **Ends** | `exact`, or `near` where the genomes also differ beside the piece, so that its ends are uncertain |
+| **DirectRepeat** | Length of the direct repeat at the two ends of the piece (bp) |
+| **TSD** | The direct repeat itself if it has 2 to 30 bases and the ends are exact: the target site duplication. The piece begins after its first copy and ends with the second |
+| **Present**, **Absent**, **Unknown** | Number of genomes |
+| one column per genome | `1` the genome has the piece, `0` it has the place without the piece, `?` unknown |
+| `<genome>:site` | Where the genome has the piece (`seqid:start-stop`, to a few bases), or the last base before the empty place (`seqid:position`) |
+
+A genome is what it is in the [pangenome report](#pangenome-report): an input file with all its records, or a record with `-pangroup=record`. Put all chromosomes of a genome into one file.
+
+**How it works.** Sequences of 25 bases that occur once in each of two genomes, on either strand, show what the two have in common in the same order. Where the neighbours stand at least `sln=` farther apart in one genome, the sequence of the other is aligned with both ends of the stretch. Each piece is then looked up in all genomes.
+
+**How to read it.**
+
+- **Insertion or loss?** The table tells which genome has a piece, not which is the older state. A direct repeat of 4–20 bp speaks for a transposition: 5 bp are typical of LTR retrotransposons, 8 of hAT and 9–11 of Mutator elements. One of 2 or 3 bp may be due to chance. One of hundreds of bases speaks for a loss between two LTRs, which leaves a solo LTR, or for another number of units in a tandem array.
+- **Unknown places.** `?` stands where a genome has a gap (more than 10 N), other sequence, or no single-copy sequence nearby. In assemblies with many gaps it is frequent.
+- **Limits.** Pieces up to 200 kb are found. When two genomes have different insertions at the same place, these are found only if a third genome has none there. Two elements of one family at the same place, of about the same length, may be taken for one.
+
+**Accuracy.** Three genomes were made from *Arabidopsis* chromosome 4 (18.6 Mb) with 511 insertions of 120–12,000 bp, which are repeats of chromosome 5 with duplicated sites of 3–15 bp. Single letters and short gaps were then changed at random:
+
+| Divergence of the genomes | Insertions found | Both ends within 2 bp, of those found | Other rows in the table |
+|---:|---:|---:|---:|
+| 0 % | 99.6 % | 97 % | 0 |
+| 1 % | 99.4 % | 92 % | 0 |
+| 3 % | 99.2 % | 86 % | 0 |
+| 6 % | 98.4 % | 75 % | 1 |
+| 10 % | 97.7 % | 61 % | 2 |
+
+No genome was given wrongly as having or lacking a piece; at most 7 of about 1500 states were unknown.
+
+The positions of all insertions were given as repeats here, so the detection of repeats is not part of the test.
+
+**Example.** Chromosome 10 of four rice cultivars (96 Mb in all) gives 2506 insertions, 11.6 Mb together. Of the 2086 with exact ends 410 have a direct repeat of 5 bp, by far the most frequent length. The comparison takes 4 s of a run of 15 s on a 4-core laptop (Intel Core i7-7700HQ). Two whole genomes, Nipponbare and Minghui 63 (766 Mb in all), give 18,787 insertions, 73.6 Mb together, in 5 minutes with a heap of 6 GB; the comparison itself takes 15 s.
 
 ### `-combinemask` — Mask-Based Comparative Analysis
 
@@ -1030,12 +1194,14 @@ ATCGATCGATCGATCGATCGATCG...
 | **Family table** | Tab-delimited table (`.families.tsv`) | One row per family: copies, total length, share of the sequence, lengths, tandem unit (see [Repeat Family Table](#repeat-family-table)) |
 | **Age of the repeats** *(with `-landscape`)* | TSV, SVG | Divergence of the copies by family, and the bases by divergence (`.divergence.tsv`, `.landscape.tsv`, `.landscape.svg`) |
 | **Files for browsers** *(with `-gff3`, `-bed`)* | GFF3, BED | The same repeat blocks for IGV, JBrowse, UCSC and bedtools |
+| **Microsatellites** *(with `-microsat`)* | TSV | Motif, number of units, place and purity of every microsatellite of an input file, and the repeat block beside it (`.microsat.tsv`); in comparative runs also its units and place in every genome (`_alleles.tsv`) |
 | **Masked genome** | FASTA (`.msk`) | Soft-masked sequence (repeats in lowercase), 70 columns per line; the header records the % repeat coverage |
 | **Repeat landscape** | PNG / SVG | Vector and raster visualization of repeat distribution: the all-repeat track, the STR and UCRP tracks, and one row per family with forward copies in blue and reverse-complement copies in red |
 | **Family alignments** *(with `-msa`)* | Aligned FASTA + consensus FASTA | One multiple alignment per family (`_msa/family_<ClusterID>.fasta`) and one consensus per family (`.consensus.fasta`) |
 | **Summary statistics** | Console and table headers | Genome-wide repeat content, STR content, gap (N) content, masking and total run time, release identifier |
 | **Per-file reports** *(comparative modes)* | Annotation table / PNG / SVG | Individual annotation and images for each input file, alongside the combined output |
 | **Pangenome report** *(comparative modes)* | Text + TSV + Newick + SVG | Core / soft-core / shell / cloud classification, rarefaction and Heaps' law openness, genome distances with a UPGMA tree, presence patterns, copy-number variation, copy-number and bp matrices, and a four-panel figure (see [Pangenome report](#pangenome-report)) |
+| **Insertions** *(comparative modes with `-insertions`)* | TSV | Every repeat that one genome has and another lacks: exact ends, family, target site duplication, and which genomes have it (`_insertions.tsv`) |
 
 ### Repeat Annotation Table
 
@@ -1133,11 +1299,17 @@ java -Xms16g -Xmx64g -jar TotalRepeats.jar /data/genomes/Pleurodeles_waltl/ imgx
 ### Comparative Genomics
 
 ```bash
+# All chromosomes or contigs of one genome in one file, searched together
+java -Xms16g -Xmx32g -jar TotalRepeats.jar /data/genomes/assembly.fasta -joint
+
 # Compare bacterial strains — per-file detection, then joint clustering and the pangenome report
 java -Xms16g -Xmx32g -jar TotalRepeats.jar /data/genomes/Shigella/ -collate
 
 # Compare bacterial strains — one shared k-mer table over all strains, then joint clustering
 java -Xms16g -Xmx32g -jar TotalRepeats.jar /data/genomes/Shigella/ -joint
+
+# The same, and list the repeats that some strains have and others lack at the same place
+java -Xms16g -Xmx32g -jar TotalRepeats.jar /data/genomes/Shigella/ -joint -insertions
 
 # Compare bacterial strains — start from existing masks, then joint clustering (no per-file masked FASTA)
 java -Xms16g -Xmx32g -jar TotalRepeats.jar /data/genomes/Shigella/ -combinemask
@@ -1276,6 +1448,14 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 ---
 
 ## Release notes
+
+**4.12.0** — Genomes can be compared place by place: which repeats one has and another lacks, and how many units a microsatellite has in each. There is a table of the microsatellites, and `-joint` also works on one file with many sequences. Runs without the new options give the results of 4.11.5.
+
+- *Insertions (`-insertions`).* With `-joint`, `-collate` or `-combinemask`, a table lists every repeat that one genome has where another has nothing, with its exact ends and its target site duplication, and the state and place in every genome. In genomes made from *Arabidopsis* chromosome 4 that differ in 1 to 10 % of their letters, 99.4 to 97.7 % of the insertions are found. Two whole rice genomes give 18,787. See [`-insertions`](#-insertions--repeats-that-another-genome-lacks).
+- *Microsatellites (`-microsat`).* A table per input file gives motif, number of units, place and purity of every tandem repeat with a unit of 1–6 bp, and the repeat within 100 bp of it, if there is one. The search takes less than a second for human chromosome 1. See [`-microsat`](#-microsat--table-of-microsatellites).
+- *Polymorphic microsatellites.* In a comparison of genomes `-microsat` also gives the number of units of every locus in each genome. On chromosome 10 of four rice cultivars 1421 of the 2695 loci with units of 2–6 bp that all four have differ in length. See [Microsatellites in several genomes](#microsatellites-in-several-genomes).
+- *`-joint` on one file.* All sequences of a file are searched together, so that repeats with a single copy on each chromosome or contig are found: 17.9 % of *Arabidopsis* instead of 12.4 %, and as much if the genome is cut into 1940 contigs, where an ordinary run finds 5.4 %. **Before, `-joint` had no effect on a file;** a script that passes it gets other results and file names now. See [`-joint` with one file of many sequences](#-joint-with-one-file-of-many-sequences).
+- *What is the same.* All 2481 files of 28 runs in different modes, on *Arabidopsis* and rice sequences, are those of 4.11.5, but for the version and the times in the reports.
 
 **4.11.5** — Sequences rich in long repeats are analysed faster, and so are their divergence (`-landscape`) and their alignments (`-msa`). All results are those of 4.11.4.
 
@@ -1446,13 +1626,13 @@ By default, clustering is multithreaded — the pairwise comparison step runs ac
 
 If you use TotalRepeats in your research, please cite the software release you used. The release identifier is printed by `-version` and written into the header of every annotation table, so the version behind any result can always be recovered from the output itself. Machine-readable metadata are in [`CITATION.cff`](CITATION.cff) and [`.zenodo.json`](.zenodo.json).
 
-> Kalendar, R. (2027). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.11.5) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
+> Kalendar, R. (2027). *TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families* (version 4.12.0) [Computer software]. University of Helsinki. <https://github.com/rkalendar/TotalRepeats>. Archived at Zenodo: <https://doi.org/10.5281/zenodo.23729460> (all versions)
 
 ```bibtex
 @software{Kalendar_TotalRepeats_2027,
   author  = {Kalendar, Ruslan},
   title   = {{TotalRepeats: self-calibrated, alignment-free discovery and pangenome comparison of repeat families}},
-  version = {4.11.5},
+  version = {4.12.0},
   year    = {2027},
   url     = {https://github.com/rkalendar/TotalRepeats},
   doi     = {10.5281/zenodo.23729460},
