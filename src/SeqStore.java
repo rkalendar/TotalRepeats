@@ -78,4 +78,19 @@ public final class SeqStore {
         }
         return sb.toString();
     }
+
+    /** Takes a stretch {@code [from, to)} of a string. */
+    public interface Taker {
+        void take(String s, int from, int to);
+    }
+
+    /** Hands over the stretches of the segments that make up global {@code [start, end)}, without a copy. */
+    public void read(long start, long end, Taker taker) {
+        int s = (start < end) ? segmentOf(start) : 0;
+        for (long p = start; p < end; s++) {
+            final long to = Math.min(end, starts[s + 1]);
+            taker.take(segments[s], (int) (p - starts[s]), (int) (to - starts[s]));
+            p = to;
+        }
+    }
 }

@@ -2143,7 +2143,7 @@ public final class SequencesClustering {
             total += Math.max(0, sequences[j][1] - k + 1);
         }
         return (total > containmentIndexLimit) ? null
-                : KmerIndex.build(numSeqs, k, 2, total, this::distinctKmersInParts);
+                : KmerIndex.build(numSeqs, k, 2, total, (j, text) -> store.read(sequences[j][0], sequences[j][0] + sequences[j][1], text::add));
     }
 
     /** The sorted distinct forward k-mers of a block. */
@@ -2152,82 +2152,10 @@ public final class SequencesClustering {
                 : kmerSetStore(store, sequences[j][0], (int) sequences[j][1], containK, true);
     }
 
-    /** {@link #blockKmers} in any order, but in the same one every time: what the index needs. */
+    /** {@link #blockKmers} in any order: what the index is asked for. */
     private long[] distinctKmers(int j) {
         return (cFwd != null) ? cFwd[j]
                 : kmerSetStore(store, sequences[j][0], (int) sequences[j][1], containK, false);
-    }
-
-    /** {@link #distinctKmers} with the number of the part where the block has the k-mer, see {@link KmerIndex#build}. */
-    private long[] distinctKmersInParts(int j) {
-        final int length = (int) sequences[j][1], positions = length - containK + 1;
-        final int s = store.segmentOf(sequences[j][0]);
-        final int from = (int) (sequences[j][0] - store.segmentStart(s));
-        if (positions > MAX_HASHED || length > store.segment(s).length() - from) {
-            return distinctKmers(j);                             // without the parts
-        }
-        return (positions < 1) ? EMPTY_L : inParts(store.segment(s), from, positions, containK);
-    }
-
-    /** What a thread needs for {@link #inParts}: a hash table, which is clear between two calls, and the slots taken. */
-    private static final class PartTable {
-
-        static final ThreadLocal<PartTable> OWN = ThreadLocal.withInitial(PartTable::new);
-
-        long[] table = new long[0];
-        int[] taken = new int[0];
-    }
-
-    /** The distinct k-mers of a text, each with the number of the parts where it stands, see {@link KmerIndex#partsUpTo}. */
-    @SuppressWarnings("deprecation")                            // getBytes: one byte of every letter, and quick
-    static long[] inParts(String text, int from, int positions, int k) {
-        final int bits = Math.max(4, 33 - Integer.numberOfLeadingZeros(positions));     // 2 to 4 slots per k-mer
-        final PartTable own = PartTable.OWN.get();
-        if (own.table.length < 1 << bits) {
-            own.table = new long[1 << bits];
-            own.taken = new int[1 << bits];
-        }
-        final long[] table = own.table;
-        final int[] taken = own.taken;                          // most slots stay free, so they are not looked through
-        final byte[] letters = new byte[positions + k - 1];
-        text.getBytes(from, from + letters.length, letters, 0);
-        final long mask = (1L << (2 * k)) - 1;
-        final int partLength = SharedRuns.partLength(positions), slots = (1 << bits) - 1;
-        long code = 0;
-        int valid = 0, distinct = 0;
-        int end = 0;                                            // of the part
-        long part = 0;                                          // its number, from 1
-        for (int i = 1 - k; i < positions; i++) {
-            final int b = baseCode((char) (letters[i + k - 1] & 0xff));
-            valid = (b < 0) ? 0 : valid + 1;
-            code = ((code << 2) | (b & 3)) & mask;
-            if (i == end) {
-                part++;
-                end += partLength;
-            }
-            if (valid < k) {
-                continue;
-            }
-            final long stored = (part << (2 * k) | code) + 1;   // 0 = free slot
-            int slot = (int) (code * 0x9E3779B97F4A7C15L >>> (64 - bits));
-            long there;
-            while ((there = table[slot]) != 0 && ((there - 1) & mask) != code) {
-                slot = (slot + 1) & slots;
-            }
-            if (there == 0) {
-                table[slot] = stored;
-                taken[distinct++] = slot;
-            } else if (there != stored) {
-                final int parts = (int) (there - 1 >>> (2 * k));
-                table[slot] = ((long) KmerIndex.partsUpTo(parts, (int) part - 1) << (2 * k) | code) + 1;
-            }
-        }
-        final long[] out = new long[distinct];
-        for (int n = 0; n < distinct; n++) {
-            out[n] = table[taken[n]] - 1;
-            table[taken[n]] = 0;
-        }
-        return out;
     }
 
     /**
@@ -2728,7 +2656,7 @@ public final class SequencesClustering {
             total += r.length();
         }
         final KmerIndex index = (total > containmentIndexLimit) ? null : KmerIndex.build(n, k, 1, total,
-                r -> (refs[r].length() <= MIN_REF_LENGTH) ? EMPTY_L : forwardSet(refs[r], 0, refs[r].length(), k));
+                (r, text) -> text.add(refs[r], 0, (refs[r].length() <= MIN_REF_LENGTH) ? 0 : refs[r].length()));
         final long[][] rF = new long[n][];
         final long[][] rR = new long[n][];
         IntStream.range(0, (index != null) ? 0 : n).parallel().forEach(r -> {

@@ -1,6 +1,7 @@
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.function.IntFunction;
 import java.util.stream.IntStream;
 
@@ -57,9 +58,55 @@ final class KmerIndex {
         }
     }
 
-    /** The number of the parts from the first one of these to the part {@code last}, which is not before them. */
-    static int partsUpTo(int parts, int last) {
-        return PARTS_NUMBER[Long.numberOfTrailingZeros(PART[parts]) * PARTS + last] & 0xff;
+    /** The 2 bits of every letter, or -1. */
+    private static final byte[] CODE = new byte[256];
+
+    static {
+        for (int c = 0; c < CODE.length; c++) {
+            CODE[c] = (byte) SequencesClustering.baseCode((char) c);
+        }
+    }
+
+    /** The letters of an item. */
+    interface Texts {
+        /** Adds them to {@code text}, which is empty. Called twice per item, from several threads. */
+        void read(int item, Text text);
+    }
+
+    /** The letters of one item after another. */
+    static final class Text {
+
+        private byte[] letters = new byte[1024];
+        private int length;
+
+        /** Adds the letters of {@code s} from {@code from} to {@code to - 1}. */
+        @SuppressWarnings("deprecation")                         // getBytes: one byte of every letter, and quick
+        void add(String s, int from, int to) {
+            final int all = Math.addExact(length, to - from);
+            if (letters.length < all) {
+                letters = Arrays.copyOf(letters, (int) Math.min(MAX_WORDS, all + all / 4L));
+            }
+            s.getBytes(from, to, letters, length);
+            length = all;
+        }
+
+        private Text of(Texts texts, int item) {
+            length = 0;
+            texts.read(item, this);
+            return this;
+        }
+    }
+
+    /**
+     * The number of the parts from the first one of {@code parts} to {@code last}, a number of one part that is not before
+     * them; 0 if it is not known or does not fit in so many bits.
+     */
+    static int partsUpTo(int parts, int last, int partBits) {
+        if (parts == 0 || last == 0) {
+            return 0;
+        }
+        final int all = PARTS_NUMBER[Long.numberOfTrailingZeros(PART[parts]) * PARTS + last - 1] & 0xff;
+        return (all >>> partBits == 0) ? all : 0;
     }
 
     /** Up to this k there is a list for every code, 16 MB for k = 11, if there are two k-mers to each on average. */
@@ -137,69 +184,42 @@ final class KmerIndex {
      * @param items      number of items
      * @param k          k-mer length, odd
      * @param minHolders k-mers held fewer times than this are left out of the index
-     * @param total      upper bound on the number of k-mers of all items together
-     * @param kmers      the distinct k-mers of an item, 2 bits per base (a=0, c=1, g=2,
-     *                   t=3), in any order; called twice per item, from several threads.
-     *                   The bits above may hold the number of the part, from 1, where the
-     *                   item has the k-mer, or of several parts, see {@link #partsUpTo}
+     * @param total      upper bound on the number of k-mers of all items together, each counted as often as it occurs
+     * @param texts      the items; letters other than a, c, g and t are in no k-mer
      * @return the index, or null when a k-mer, an item number and a strand do not fit in
      *         one word, or the index would not fit in one array
      */
-    static KmerIndex build(int items, int k, int minHolders, long total, IntFunction<long[]> kmers) {
+    static KmerIndex build(int items, int k, int minHolders, long total, Texts texts) {
         final int numberBits = 33 - Integer.numberOfLeadingZeros(items);   // item < all ones; + strand
         if (2 * k + numberBits > 63 || numberBits > 31 || total > MAX_WORDS) {
             return null;
         }
         final boolean direct = k <= MAX_DIRECT_K && total >= 1L << (2 * k + 1) || k <= MAX_NUMBERED_K && total >= 1L << (2 * k - 1);
         final int partBits = Math.min(PART_BITS, direct ? 31 - numberBits : Math.min(31, 63 - 2 * k) - numberBits);
-        final long codeMask = (1L << (2 * k)) - 1;
-        final int[] size = new int[items];
-        // key | item | strand | part
-        final IntFunction<long[]> words = i -> {
-            final long[] codes = kmers.apply(i);
-            size[i] = codes.length;
-            final long[] w = new long[codes.length];
-            for (int j = 0; j < w.length; j++) {
-                final long code = codes[j] & codeMask, rc = reverseComplement(code, k);
-                final long parts = codes[j] >>> (2 * k), part = (parts >>> partBits == 0) ? parts : 0;
-                w[j] = Math.min(code, rc) << (direct ? 32 : numberBits + partBits)
-                        | ((long) i << 1 | (rc < code ? 1 : 0)) << partBits | part;
-            }
-            return w;
-        };
-        return direct ? listed(items, k, partBits, minHolders, total, size, words)
-                : sorted(items, k, partBits, numberBits + partBits, minHolders, total, size, words);
+        return direct ? listed(items, k, partBits, minHolders, texts)
+                : sorted(items, k, partBits, numberBits + partBits, minHolders, total, texts);
     }
 
     /**
-     * A list for every code. The words have the k-mer in the upper half.
+     * A list for every code.
      *
      * <p>An entry of a list after another would wait for the main memory. So the entries are first dealt
      * into kinds, by the top bits of the k-mer, each task writing its own stretch of every kind. Then a
      * thread puts the lists of one kind together, which are close to each other and fit in its cache.
      * The entries of a kind are dealt by ascending item, and so the lists need not be sorted.
      *
+     * <p>Few k-mers occur in an item more than once. They are dealt as often as they do, and become one
+     * entry in their list, where they meet.
+     *
      * <p>Until a kind is put together, the lower bits of its k-mers are needed too, 2 bytes for each
      * entry. If these take much of the heap, the kinds are dealt some at a time.
      */
-    private static KmerIndex listed(int items, int k, int partBits, int minHolders, long total, int[] size, IntFunction<long[]> words) {
+    private static KmerIndex listed(int items, int k, int partBits, int minHolders, Texts texts) {
         final int kindBits = Math.min(KIND_BITS, 2 * k), kinds = 1 << kindBits, listBits = 2 * k - kindBits;
-        final int shift = Integer.SIZE + listBits;
+        final ThreadLocal<Text> text = ThreadLocal.withInitial(Text::new);
+        final int[] size = new int[items];
         final int[][] next = new int[TASKS][kinds];
-        // To find the k-mers takes most of the time. They are kept for the second look if the memory allows.
-        final int low = partBits + 1;
-        final int[][] kept = (2 * k + low <= Integer.SIZE && total <= dealtAtOnce / 2) ? new int[items][] : null;
-        eachTaskOf(items, (t, i) -> {
-            final int[] n = next[t];
-            final long[] its = words.apply(i);
-            for (long w : its) {
-                n[(int) (w >>> shift)]++;
-            }
-            if (kept != null) {
-                kept[i] = pack(its, low);
-            }
-        });
-        final IntFunction<long[]> again = (kept == null) ? words : i -> unpack(kept[i], i, low);
+        eachTaskOf(items, (t, i) -> size[i] = count(text.get().of(texts, i), k, listBits, next[t]));
         final int[] from = new int[kinds + 1];
         int at = 0;
         for (int kind = 0; kind < kinds; kind++) {
@@ -213,16 +233,25 @@ final class KmerIndex {
         from[kinds] = at;
 
         final int[] data = new int[at], first = new int[(1 << 2 * k) + 1], end = new int[kinds];
+        final AtomicIntegerArray repeated = new AtomicIntegerArray(items);
         for (int a = 0, b; a < kinds; a = b) {
             for (b = a + 1; b < kinds && from[b + 1] - from[a] <= dealtAtOnce; b++) {
             }
             final int lo = a, hi = b, zero = from[a];
             final char[] list = new char[from[hi] - zero];       // the lower bits of the k-mer of an entry
-            deal(items, lo, hi, next, again, shift, data, list, zero);
-            final ThreadLocal<Lists> own = ThreadLocal.withInitial(() -> new Lists(listBits));
+            final Dealer[] dealers = new Dealer[TASKS];
+            eachTaskOf(items, (t, i) -> {
+                if (dealers[t] == null) {
+                    dealers[t] = new Dealer(k, partBits, listBits, lo, hi, next[t], data, list, zero);
+                }
+                dealers[t].deal(text.get().of(texts, i), i);
+            });
+            IntStream.range(0, TASKS).parallel().filter(t -> dealers[t] != null).forEach(t -> dealers[t].finish());
+            final ThreadLocal<Lists> own = ThreadLocal.withInitial(() -> new Lists(listBits, partBits, repeated));
             SequencesClustering.forEachInTurn(hi - lo, i -> end[lo + i] = own.get().collect(data, from[lo + i], from[lo + i + 1],
                     list, zero, minHolders, first, lo + i << listBits));
         }
+        Arrays.setAll(size, i -> size[i] - repeated.get(i));
 
         // The entries that are left out have left gaps.
         IntStream.range(0, kinds).parallel().forEach(kind -> Arrays.fill(data, end[kind], from[kind + 1], GONE));
@@ -263,115 +292,237 @@ final class KmerIndex {
         return list;
     }
 
-    /** The words of an item without its number: the k-mer above the lowest {@code low} bits. */
-    private static int[] pack(long[] words, int low) {
-        final int[] packed = new int[words.length];
-        for (int j = 0; j < packed.length; j++) {
-            packed[j] = (int) (words[j] >>> Integer.SIZE) << low | (int) words[j] & (1 << low) - 1;
-        }
-        return packed;
-    }
-
-    private static long[] unpack(int[] packed, int item, int low) {
-        final long[] words = new long[packed.length];
-        for (int j = 0; j < words.length; j++) {
-            words[j] = (long) (packed[j] >>> low) << Integer.SIZE | item << low | packed[j] & (1 << low) - 1;
-        }
-        return words;
-    }
-
-    /** Deals the entries of the kinds lo .. hi - 1 into data, and the lower bits of their k-mers into list, from {@code zero} on. */
-    private static void deal(int items, int lo, int hi, int[][] next, IntFunction<long[]> words, int shift,
-            int[] data, char[] list, int zero) {
-        // A line of entries waits for each kind until it is full: the places of most kinds are not in the cache.
-        final int line = 16;
-        final int[][] entries = new int[TASKS][], waiting = new int[TASKS][];
-        final char[][] lists = new char[TASKS][];
-        eachTaskOf(items, (t, i) -> {
-            if (entries[t] == null) {
-                entries[t] = new int[(hi - lo) * line];
-                lists[t] = new char[(hi - lo) * line];
-                waiting[t] = new int[hi - lo];
+    /** Counts the k-mers of a text by kind; returns how many there are. */
+    private static int count(Text text, int k, int listBits, int[] kinds) {
+        final byte[] letters = text.letters;
+        final int mask = (1 << 2 * k) - 1, top = 2 * k - 2;
+        int code = 0, rc = 0, valid = 0, all = 0;
+        for (int i = 0; i < text.length; i++) {
+            final int b = CODE[letters[i] & 0xff];
+            valid = valid + 1 & ~(b >> 31);
+            code = (code << 2 | b & 3) & mask;
+            rc = rc >>> 2 | (~b & 3) << top;
+            if (valid >= k) {
+                kinds[Math.min(code, rc) >>> listBits]++;
+                all++;
             }
-            final int[] e = entries[t], n = waiting[t];
-            final char[] l = lists[t];
-            for (long w : words.apply(i)) {
-                final int kind = (int) (w >>> shift) - lo;
-                if (kind < 0 || kind >= hi - lo) {
+        }
+        return all;
+    }
+
+    /**
+     * Deals the k-mers of the items of one task, as far as they are of the kinds lo .. hi - 1: their entries into data,
+     * and the lower bits of the k-mers into list, from {@code zero} on.
+     */
+    private static final class Dealer {
+
+        // A line of entries waits for each kind until it is full: the places of most kinds are not in the cache.
+        private static final int LINE = 16;
+
+        private final int k, partBits, listBits, lo, kinds, zero;
+        private final int[] next, data, entries, waiting;
+        private final char[] list, lists;
+        private int code, rc, valid;             // the last k letters
+
+        Dealer(int k, int partBits, int listBits, int lo, int hi, int[] next, int[] data, char[] list, int zero) {
+            this.k = k;
+            this.partBits = partBits;
+            this.listBits = listBits;
+            this.lo = lo;
+            this.kinds = hi - lo;
+            this.next = next;
+            this.data = data;
+            this.list = list;
+            this.zero = zero;
+            entries = new int[kinds * LINE];
+            lists = new char[kinds * LINE];
+            waiting = new int[kinds];
+        }
+
+        void deal(Text text, int item) {
+            final int positions = text.length - k + 1;
+            if (positions < 1) {
+                return;
+            }
+            final int partLength = SharedRuns.partLength(positions);
+            valid = 0;
+            int at = 0;
+            for (int part = 1, end = k - 1; at < text.length; part++) {
+                end = Math.min(text.length, end + partLength);
+                deal(text.letters, at, end, item << partBits + 1 | ((part >>> partBits == 0) ? part : 0));
+                at = end;
+            }
+        }
+
+        /** Deals the k-mers that end at the letters from .. to - 1, which are in one part of the item. */
+        private void deal(byte[] letters, int from, int to, int entry) {
+            final int k = this.k, partBits = this.partBits, listBits = this.listBits, lo = this.lo, kinds = this.kinds;
+            final int mask = (1 << 2 * k) - 1, top = 2 * k - 2, low = (1 << listBits) - 1;
+            final int[] entries = this.entries, waiting = this.waiting;
+            final char[] lists = this.lists;
+            int code = this.code, rc = this.rc, valid = this.valid;
+            for (int i = from; i < to; i++) {
+                final int b = CODE[letters[i] & 0xff];
+                valid = valid + 1 & ~(b >> 31);
+                code = (code << 2 | b & 3) & mask;
+                rc = rc >>> 2 | (~b & 3) << top;
+                final int key = Math.min(code, rc), kind = (key >>> listBits) - lo;
+                if (valid < k || kind < 0 || kind >= kinds) {
                     continue;
                 }
-                final int at = kind * line + n[kind];
-                e[at] = (int) w;
-                l[at] = (char) ((w >>> Integer.SIZE) & (1L << shift - Integer.SIZE) - 1);
-                if (++n[kind] == line) {
-                    final int to = next[t][lo + kind];
-                    System.arraycopy(e, kind * line, data, to, line);
-                    System.arraycopy(l, kind * line, list, to - zero, line);
-                    next[t][lo + kind] = to + line;
-                    n[kind] = 0;
+                final int n = waiting[kind], at = kind * LINE + n;
+                entries[at] = entry | (rc - code >>> 31) << partBits;
+                lists[at] = (char) (key & low);
+                waiting[kind] = n + 1;
+                if (n + 1 == LINE) {
+                    write(kind);
                 }
             }
-        });
-        IntStream.range(0, TASKS).parallel().filter(t -> entries[t] != null).forEach(t -> {
-            for (int kind = 0; kind < hi - lo; kind++) {
-                final int to = next[t][lo + kind];
-                System.arraycopy(entries[t], kind * line, data, to, waiting[t][kind]);
-                System.arraycopy(lists[t], kind * line, list, to - zero, waiting[t][kind]);
+            this.code = code;
+            this.rc = rc;
+            this.valid = valid;
+        }
+
+        private void write(int kind) {
+            final int to = next[lo + kind], n = waiting[kind];
+            System.arraycopy(entries, kind * LINE, data, to, n);
+            System.arraycopy(lists, kind * LINE, list, to - zero, n);
+            next[lo + kind] = to + n;
+            waiting[kind] = 0;
+        }
+
+        /** Writes the entries that still wait. */
+        void finish() {
+            for (int kind = 0; kind < kinds; kind++) {
+                write(kind);
             }
-        });
+        }
     }
 
     /** What a thread needs to put the lists of one kind after another together. */
     private static final class Lists {
 
-        private final int[] at;
+        private final int partBits;
+        private final int[] begin, end;
         private int[] sorted = new int[0];
+        private final AtomicIntegerArray repeated;     // by item: its k-mers that are not the first ones of their kind
+        private int item, again;                 // the same for an item that is not written yet
 
-        Lists(int listBits) {
-            at = new int[1 << listBits];
+        Lists(int listBits, int partBits, AtomicIntegerArray repeated) {
+            this.partBits = partBits;
+            this.repeated = repeated;
+            begin = new int[1 << listBits];
+            end = new int[1 << listBits];
         }
 
         /**
-         * Puts the entries from .. to - 1 in the order of their lists, and leaves out the short lists.
+         * Puts the entries from .. to - 1 in the order of their lists, with one for each k-mer of an item, and leaves out
+         * the short lists.
+         * Each step is a method of its own: Java compiles small ones sooner, and there is only one index per run.
          *
          * @param number of the first list; first[number ...] get the beginnings of the lists
          * @return the end of the last list
          */
         int collect(int[] data, int from, int to, char[] list, int zero, int minHolders, int[] first, int number) {
-            final int[] at = this.at;
-            Arrays.fill(at, 0);
-            for (int j = from - zero; j < to - zero; j++) {
-                at[list[j]]++;
-            }
-            int n = 0;
-            for (int l = 0; l < at.length; l++) {
-                final int holders = at[l];
-                first[number + l] = from + n;
-                at[l] = (holders < minHolders) ? -1 : n;
-                n += (holders < minHolders) ? 0 : holders;
-            }
-            if (sorted.length < n) {
-                sorted = new int[n + n / 8];
+            final int[] begin = this.begin, end = this.end;
+            Arrays.fill(end, 0);
+            count(list, from - zero, to - zero, end);
+            if (sorted.length < to - from + end.length) {
+                sorted = new int[to - from + (to - from) / 8 + end.length];
             }
             final int[] sorted = this.sorted;
+            int n = 0;
+            for (int l = 0; l < end.length; l++) {
+                sorted[n++] = GONE;                              // before each list: no entry is of the same item
+                begin[l] = n;
+                n += end[l];
+                end[l] = begin[l];
+            }
+            join(data, from, to, list, zero);
+            countRepeated(0);
+            return write(data, from, minHolders, first, number);
+        }
+
+        private static void count(char[] list, int from, int to, int[] n) {
             for (int j = from; j < to; j++) {
-                final int l = list[j - zero];
-                if (at[l] >= 0) {
-                    sorted[at[l]++] = data[j];
+                n[list[j]]++;
+            }
+        }
+
+        private void join(int[] data, int from, int to, char[] list, int zero) {
+            final int[] end = this.end, sorted = this.sorted;
+            final int itemShift = partBits + 1;
+            for (int j = from; j < to; j++) {
+                final int l = list[j - zero], entry = data[j], at = end[l];
+                if ((sorted[at - 1] ^ entry) >>> itemShift == 0 && isRepeated(sorted, at, entry)) {
+                    continue;
+                }
+                sorted[at] = entry;
+                end[l] = at + 1;
+            }
+        }
+
+        private int write(int[] data, int from, int minHolders, int[] first, int number) {
+            final int[] begin = this.begin, end = this.end, sorted = this.sorted;
+            int n = from;
+            for (int l = 0; l < end.length; l++) {
+                first[number + l] = n;
+                final int stop = end[l];
+                int at = (stop - begin[l] < minHolders) ? stop : begin[l];
+                while (at < stop) {
+                    data[n++] = sorted[at++];
                 }
             }
-            System.arraycopy(sorted, 0, data, from, n);
-            return from + n;
+            return n;
+        }
+
+        /**
+         * Whether the k-mer of an entry is already in the list that ends at {@code at}, whose last entry is of the same item.
+         * The one before may be for its other strand. What is there gets the parts from the first place to this one.
+         */
+        private boolean isRepeated(int[] sorted, int at, int entry) {
+            final int there = ((sorted[at - 1] ^ entry) >>> partBits == 0) ? at - 1 : at - 2;
+            if ((sorted[there] ^ entry) >>> partBits != 0) {
+                return false;
+            }
+            final int parts = (1 << partBits) - 1;
+            sorted[there] = sorted[there] & ~parts | partsUpTo(sorted[there] & parts, entry & parts, partBits);
+            if (entry >>> partBits + 1 != item) {
+                countRepeated(entry >>> partBits + 1);
+            }
+            again++;
+            return true;
+        }
+
+        /** Writes the number of an item down, and begins with the next. Those of a kind come one after another. */
+        private void countRepeated(int nextItem) {
+            if (again > 0) {
+                repeated.addAndGet(item, again);
+            }
+            item = nextItem;
+            again = 0;
         }
     }
 
-    /** Lists for the k-mers that occur. The words have the k-mer above the lowest entryBits. */
-    private static KmerIndex sorted(int items, int k, int partBits, int entryBits, int minHolders, long total,
-            int[] size, IntFunction<long[]> words) {
-        final long[] w = Partitions.sort(items, 2 * k + entryBits, total, words).data;
+    /** Lists for the k-mers that occur. They are sorted as words that have the k-mer above the lowest entryBits. */
+    private static KmerIndex sorted(int items, int k, int partBits, int entryBits, int minHolders, long total, Texts texts) {
+        final ThreadLocal<Text> text = ThreadLocal.withInitial(Text::new);
+        final long[] w = Partitions.sort(items, 2 * k + entryBits, total, i -> words(text.get().of(texts, i), k, i, partBits, entryBits)).data;
+        final int[] size = new int[items];
+        int words = 0;                                           // one for each k-mer of an item
+        for (long word : w) {
+            final int parts = (int) word & (1 << partBits) - 1;
+            if (words > 0 && (w[words - 1] ^ word) >>> partBits == 0) {
+                final int before = (int) w[words - 1] & (1 << partBits) - 1;
+                w[words - 1] ^= before ^ partsUpTo(before, parts, partBits);
+                continue;
+            }
+            w[words++] = word;
+            size[(int) ((word & (1L << entryBits) - 1) >>> partBits + 1)]++;
+        }
         int lists = 0, entries = 0;
-        for (int at = 0, to; at < w.length; at = to) {
-            to = endOfList(w, at, entryBits);
+        for (int at = 0, to; at < words; at = to) {
+            to = endOfList(w, words, at, entryBits);
             if (to - at >= minHolders) {
                 lists++;
                 entries += to - at;
@@ -380,8 +531,8 @@ final class KmerIndex {
         final long[] keys = new long[lists];
         final int[] first = new int[lists + 1], data = new int[entries];
         int g = 0, n = 0;
-        for (int at = 0, to; at < w.length; at = to) {
-            to = endOfList(w, at, entryBits);
+        for (int at = 0, to; at < words; at = to) {
+            to = endOfList(w, words, at, entryBits);
             if (to - at >= minHolders) {
                 keys[g] = w[at] >>> entryBits;
                 for (int i = at; i < to; i++) {
@@ -393,10 +544,36 @@ final class KmerIndex {
         return new KmerIndex(k, partBits, size, keys, null, first, data);
     }
 
-    private static int endOfList(long[] w, int at, int entryBits) {
+    /** The k-mers of an item in the order of their places: key | item | strand | part. */
+    private static long[] words(Text text, int k, int item, int partBits, int entryBits) {
+        final int positions = text.length - k + 1;
+        if (positions < 1) {
+            return new long[0];
+        }
+        final long[] words = new long[positions];
+        final int partLength = SharedRuns.partLength(positions);
+        final long mask = (1L << 2 * k) - 1;
+        long code = 0;
+        int valid = 0, n = 0;
+        for (int i = 0; i < text.length; i++) {
+            final int b = CODE[text.letters[i] & 0xff];
+            valid = valid + 1 & ~(b >> 31);
+            code = (code << 2 | b & 3) & mask;
+            if (valid < k) {
+                continue;
+            }
+            final long rc = reverseComplement(code, k);
+            final int part = (i - k + 1) / partLength + 1;
+            words[n++] = Math.min(code, rc) << entryBits
+                    | ((long) item << 1 | (rc < code ? 1 : 0)) << partBits | ((part >>> partBits == 0) ? part : 0);
+        }
+        return Arrays.copyOf(words, n);
+    }
+
+    private static int endOfList(long[] w, int words, int at, int entryBits) {
         final long key = w[at] >>> entryBits;
         int to = at + 1;
-        while (to < w.length && w[to] >>> entryBits == key) {
+        while (to < words && w[to] >>> entryBits == key) {
             to++;
         }
         return to;

@@ -12,7 +12,7 @@ import java.util.Arrays;
  * <ul>
  * <li><b>Exact</b> (Gotoh/Smith-Waterman) while the comparison is at most
  * {@link #EXACT_CELLS} cells. Two score-only passes locate the optimal local
- * alignment in linear memory; only that region is then traced back.</li>
+ * alignment; only that region is then traced back ({@link ScoreScan}).</li>
  * <li><b>Anchored</b> above that, where the quadratic cost is out of reach (blocks
  * of a joint run can be megabases long): exact matches of at least
  * {@link #ANCHOR_K} bases are chained, the stretches between them are aligned
@@ -37,8 +37,13 @@ final class FamilyAligner {
 
     static final long EXACT_CELLS = 25_000_000L;
     static final long FALLBACK_CELLS = 100_000_000L;
-    private static final long DIRECT_CELLS = 4_000L;       // fewer are traced without looking for the end first
-    private static final long TRACE_CELLS = 64_000_000L;   // one byte each, per thread
+    private static final long DIRECT_CELLS = 4_000L;       // fewer are traced at once
+    private static final long TRACE_CELLS = 64_000_000L;   // more are not traced
+
+    private static final long GUESS_CELLS = 50_000L;       // more are compared with a score known that is reached at least
+    private static final int GUESS_HITS = 64;              // matches of one k-mer that are looked at for it
+    private static final int UNGAPPED_DROP = 20;           // and how much the score may fall
+    private static final int GAPPED_DROP = 60;
 
     static final int ANCHOR_K = 15;
     private static final int MAX_SEED_HITS = 16;    // a k-mer more frequent in the seed is no anchor
@@ -46,7 +51,7 @@ final class FamilyAligner {
     private static final int CHAIN_LOOKBACK = 64;
     private static final int END_WINDOW = 2000;     // how far the chain ends are extended
 
-    private static final int NEG = Integer.MIN_VALUE / 2;
+    static final int NEG = Integer.MIN_VALUE / 2;
 
     /** Alignment operations, read along the seed: pair, base only in the copy, base only in the seed. */
     static final byte PAIR = 'M';
@@ -74,7 +79,7 @@ final class FamilyAligner {
     private final byte[] seed;
     private final double[] seedFreq;
     private final long exactCells;
-    private volatile long[] index;      // sorted (k-mer << 32 | position), built on first use
+    private volatile Index index;       // built on first use
 
     FamilyAligner(byte[] seedCodes) {
         this(seedCodes, EXACT_CELLS);
@@ -177,13 +182,14 @@ final class FamilyAligner {
         if (same <= MAX_SEED_HITS) {             // most often, and then the index is not needed
             return (same > 0) ? 0 : -1;
         }
-        final long[] idx = seedIndex();
+        final Index index = seedIndex();
+        final long[] idx = index.entries();
         final long mask = (1L << (2 * ANCHOR_K)) - 1;
         long km = 0;
         for (int e = 0; e < seed.length; e++) {
             km = ((km << 2) | seed[e]) & mask;
             if (e >= ANCHOR_K - 1) {
-                int next = lowerBound(idx, km << 32) + MAX_SEED_HITS;
+                int next = index.find(km) + MAX_SEED_HITS;
                 if (next >= idx.length || (idx[next] >>> 32) != km) {
                     return e - ANCHOR_K + 1;
                 }
@@ -234,14 +240,15 @@ final class FamilyAligner {
         return f;
     }
 
-    private static int pairScore(byte a, byte b) {
+    static int pairScore(byte a, byte b) {
         return ((a | b) > 3) ? UNKNOWN : (a == b) ? MATCH : MISMATCH;
     }
 
     // ── Exact route ─────────────────────────────────────────────────────────────
 
     private Alignment alignExact(byte[] copy, int minScore) {
-        int[] end = scan(copy, copy.length, seed, seed.length, false, Integer.MAX_VALUE);
+        int least = ((long) copy.length * seed.length > GUESS_CELLS) ? Math.max(minScore, reached(copy)) : minScore;
+        int[] end = ScoreScan.local(copy, seed, least);
         if (end[0] < minScore) {
             return null;
         }
@@ -250,120 +257,91 @@ final class FamilyAligner {
         // (2 lost per gap base, 2 won per match), so twice the other side is far enough.
         byte[] rc = reversed(copy, (int) Math.max(0, end[1] - 2L * end[2]), end[1]);
         byte[] rs = reversed(seed, (int) Math.max(0, end[2] - 2L * end[1]), end[2]);
-        int[] begin = scan(rc, rc.length, rs, rs.length, true, end[0]);
+        int[] begin = ScoreScan.corner(rc, rs, end[0]);
         int c0 = end[1] - begin[1];
         int s0 = end[2] - begin[2];
         if ((long) (end[1] - c0 + 1) * (end[2] - s0 + 1) > TRACE_CELLS) {
             return null;
         }
         Ops ops = new Ops();
-        trace(copy, c0, end[1], seed, s0, end[2], true, end[0], ops);
+        across(copy, c0, end[1], seed, s0, end[2], end[0], true, ops);
         return new Alignment(s0, c0, ops.toArray(), end[0]);
     }
 
     /**
-     * Score-only Gotoh pass in linear memory. Returns {best score, copy end, seed end}, the ends
-     * exclusive: of equal cells the one with the shortest copy, then with the shortest seed.
-     * {@code fromOrigin} forces the alignment to begin at (0,0); the search then ends where the
-     * score {@code goal} is reached, which none exceeds.
-     *
-     * <p>The cells are computed by antidiagonals: those of one do not depend on each other, so
-     * the compiler can take several at a time. Every array is indexed by the place in the seed.
+     * A score that the best local alignment reaches at least, and seldom much below it: that of an alignment
+     * through the best match without gaps that holds a k-mer both have. 0 if there is none.
      */
-    private static int[] scan(byte[] q, int n, byte[] s, int m, boolean fromOrigin, int goal) {
-        boolean unknown = false;
-        int[] rq = new int[n];             // a bit for each base, the copy backwards
-        for (int i = 0; i < n; i++) {
-            rq[n - 1 - i] = 1 << q[i];
-            unknown |= q[i] > 3;
-        }
-        int[] sq = new int[m + 1];
-        for (int j = 1; j <= m; j++) {
-            sq[j] = 1 << s[j - 1];
-            unknown |= s[j - 1] > 3;
-        }
-        int[] h = new int[m + 1];          // this antidiagonal, the last and the one before
-        int[] h1 = new int[m + 1];
-        int[] h2 = new int[m + 1];
-        int[] ins = new int[m + 1];
-        int[] del = new int[m + 1];
-        int[] del1 = new int[m + 1];
-        Arrays.fill(ins, NEG);
-        del[0] = NEG;
-        del1[0] = NEG;
-        final int floor = fromOrigin ? NEG : 0;
-        h1[0] = border(1, fromOrigin);
-        h1[1] = border(1, fromOrigin);
+    private int reached(byte[] copy) {
+        final int n = copy.length;
+        final int m = seed.length;
+        final Index index = seedIndex();
+        final long[] idx = index.entries();
+        final int k = Math.min(ANCHOR_K, (33 - Integer.numberOfLeadingZeros(m)) / 2 + 1);       // few by chance
+        final int rest = 2 * (ANCHOR_K - k);
+        final int mask = (1 << 2 * k) - 1;
+        final int[] upTo = new int[n + m];       // by diagonal: the copy has been compared up to here
         int best = 0;
-        int bi = 0;
-        int bj = 0;
-        int rows = n;
-        for (int k = 2; k <= rows + m; k++) {
-            int lo = Math.max(1, k - rows);
-            int hi = Math.min(m, k - 1);
-            int top = antidiagonal(h, h1, h2, ins, del, del1, rq, n - k, sq, lo, hi + 1, floor, unknown);
-            if (top >= best && top > 0) {
-                int j = hi;
-                while (h[j] != top) {
-                    j--;
+        int middle = 0;
+        int diagonal = 0;
+        int km = 0;
+        int run = 0;
+        for (int e = 0; e < n; e++) {
+            if (copy[e] > 3) {
+                run = 0;
+                continue;
+            }
+            km = (km << 2 | copy[e]) & mask;
+            if (++run < k) {
+                continue;
+            }
+            final int c = e - k + 1;
+            int t = index.find((long) km << rest);
+            for (int hits = 0; hits < GUESS_HITS && t < idx.length && idx[t] >>> 32 + rest == km; hits++, t++) {
+                final int d = (int) idx[t] - c;
+                if (upTo[d + n] > c) {
+                    continue;
                 }
-                if (top > best || k - j < bi) {
-                    best = top;
-                    bi = k - j;
-                    bj = j;
-                    if (best == goal) {
-                        rows = bi - 1;     // only a shorter copy could be better
-                    }
+                final long right = along(copy, c, d, 1);
+                final long left = along(copy, c - 1, d, -1);
+                final int score = (int) (right >> 32) + (int) (left >> 32);
+                upTo[d + n] = c + (int) right;
+                if (score > best) {
+                    best = score;
+                    middle = (2 * c + (int) right - (int) left) / 2;
+                    diagonal = d;
                 }
             }
-            if (k <= n) {
-                h[0] = border(k, fromOrigin);
-            }
-            if (k <= m) {
-                h[k] = border(k, fromOrigin);
-            }
-            int[] t = h2;
-            h2 = h1;
-            h1 = h;
-            h = t;
-            t = del1;
-            del1 = del;
-            del = t;
         }
-        return new int[]{best, bi, bj};
+        if (best == 0) {
+            return 0;
+        }
+        final int c = middle;
+        final int s = middle + diagonal;
+        return ScoreScan.cornerAbout(reversed(copy, (int) Math.max(0, c - 2L * s), c),
+                        reversed(seed, (int) Math.max(0, s - 2L * c), s), GAPPED_DROP)
+                + ScoreScan.cornerAbout(Arrays.copyOfRange(copy, c, (int) Math.min(n, c + 2L * (m - s))),
+                        Arrays.copyOfRange(seed, s, (int) Math.min(m, s + 2L * (n - c))), GAPPED_DROP);
     }
 
-    /** The score of a gap of {@code n} bases before the first pair. */
-    private static int border(int n, boolean fromOrigin) {
-        return fromOrigin ? -GAP_FIRST - (n - 1) * GAP_NEXT : 0;
-    }
-
-    /** The cells lo to end - 1 of one antidiagonal; returns the highest score. In one loop they would not be vectorised. */
-    private static int antidiagonal(int[] h, int[] h1, int[] h2, int[] ins, int[] del, int[] del1,
-            int[] rq, int shift, int[] sq, int lo, int end, int floor, boolean unknown) {
-        for (int j = lo; j < end; j++) {
-            ins[j] = Math.max(h1[j] - GAP_FIRST, ins[j] - GAP_NEXT);
-        }
-        for (int j = lo; j < end; j++) {
-            del[j] = Math.max(h1[j - 1] - GAP_FIRST, del1[j - 1] - GAP_NEXT);
-        }
-        for (int j = lo; j < end; j++) {
-            h[j] = h2[j - 1] + MISMATCH + (-(rq[shift + j] & sq[j]) >> 31 & MATCH - MISMATCH);
-        }
-        if (unknown) {
-            for (int j = lo; j < end; j++) {
-                if ((rq[shift + j] | sq[j]) >= 16) {
-                    h[j] = h2[j - 1] + UNKNOWN;
-                }
+    /**
+     * The best score of pairs without gaps from base i of the copy on, by steps of 1 or -1 on a diagonal (seed - copy),
+     * and how many pairs have it: score << 32 | pairs.
+     */
+    private long along(byte[] copy, int i, int diagonal, int step) {
+        final int from = i;
+        int score = 0;
+        int top = 0;
+        int pairs = 0;
+        while (i >= 0 && i < copy.length && i + diagonal >= 0 && i + diagonal < seed.length && score > top - UNGAPPED_DROP) {
+            score += pairScore(copy[i], seed[i + diagonal]);
+            i += step;
+            if (score > top) {
+                top = score;
+                pairs = Math.abs(i - from);
             }
         }
-        int top = NEG;
-        for (int j = lo; j < end; j++) {
-            int x = Math.max(Math.max(h[j], floor), Math.max(ins[j], del[j]));
-            h[j] = x;
-            top = Math.max(top, x);
-        }
-        return top;
+        return (long) top << 32 | pairs;
     }
 
     /**
@@ -500,7 +478,7 @@ final class FamilyAligner {
         int c = c0;
         int s = s0;
         for (int[] a : chain) {
-            trace(copy, c, a[0], seed, s, a[1], true, oneGap(copy, c, a[0], seed, s, a[1]), ops);
+            across(copy, c, a[0], seed, s, a[1], oneGap(copy, c, a[0], seed, s, a[1]), false, ops);
             for (int t = 0; t < a[2]; t++) {
                 ops.add(PAIR);
             }
@@ -526,8 +504,27 @@ final class FamilyAligner {
         }
         byte[] a = Arrays.copyOfRange(q, q0, q1);
         byte[] b = Arrays.copyOfRange(s, s0, s1);
-        int[] end = scan(a, a.length, b, b.length, true, Integer.MAX_VALUE);
-        return trace(a, 0, end[1], b, 0, end[2], true, end[0], out);
+        int[] end = ScoreScan.corner(a, b);
+        across(a, 0, end[1], b, 0, end[2], end[0], true, out);
+        return new int[]{end[1], end[2]};
+    }
+
+    /**
+     * Aligns all bases of q[q0,q1) and s[s0,s1) and appends the operations. Known is a score that they reach, and
+     * {@code isBest} says whether it is the best one.
+     */
+    private static void across(byte[] q, int q0, int q1, byte[] s, int s0, int s1, int score, boolean isBest, Ops out) {
+        if ((long) (q1 - q0) * (s1 - s0) <= DIRECT_CELLS) {
+            trace(q, q0, q1, s, s0, s1, true, score, out);
+            return;
+        }
+        byte[] a = Arrays.copyOfRange(q, q0, q1);
+        byte[] b = Arrays.copyOfRange(s, s0, s1);
+        if (isBest) {
+            ScoreScan.path(a, b, score, out);
+        } else {
+            ScoreScan.pathFrom(a, b, score, out);
+        }
     }
 
     /** The best score of q[q0,q1) and s[s0,s1) with all their bases and one gap at most: no global alignment is worse. */
@@ -568,7 +565,8 @@ final class FamilyAligner {
 
     /** The best collinear chain of exact matches as {copy start, seed start, length}, overlaps trimmed. */
     private int[][] chain(byte[] copy) {
-        long[] idx = seedIndex();
+        Index index = seedIndex();
+        long[] idx = index.entries();
         Ints as = new Ints();      // triples: copy start, seed start, length
         final long mask = (1L << (2 * ANCHOR_K)) - 1;
         long km = 0;
@@ -585,7 +583,7 @@ final class FamilyAligner {
                 continue;
             }
             int q = e - ANCHOR_K + 1;
-            int lo = lowerBound(idx, km << 32);
+            int lo = index.find(km);
             int hi = lo;
             while (hi < idx.length && (idx[hi] >>> 32) == km && hi - lo <= MAX_SEED_HITS) {
                 hi++;
@@ -668,8 +666,33 @@ final class FamilyAligner {
         }
     }
 
-    private long[] seedIndex() {
-        long[] r = index;
+    /**
+     * The k-mers of the seed, built on first use.
+     *
+     * @param entries sorted (k-mer << 32 | position)
+     * @param first   by the highest bits of a k-mer, which are left after the shift: the first entry of theirs
+     */
+    private record Index(long[] entries, int[] first, int shift) {
+
+        /** The number of the first entry that is not below a k-mer. */
+        int find(long km) {
+            int lo = first[(int) (km >>> shift)];
+            int hi = first[(int) (km >>> shift) + 1];
+            final long key = km << 32;
+            while (lo < hi) {
+                int mid = (lo + hi) >>> 1;
+                if (entries[mid] < key) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            return lo;
+        }
+    }
+
+    private Index seedIndex() {
+        Index r = index;
         if (r == null) {
             synchronized (this) {
                 r = index;
@@ -682,7 +705,7 @@ final class FamilyAligner {
         return r;
     }
 
-    private long[] buildIndex() {
+    private Index buildIndex() {
         long[] r = new long[Math.max(0, seed.length - ANCHOR_K + 1)];
         final long mask = (1L << (2 * ANCHOR_K)) - 1;
         long km = 0;
@@ -700,21 +723,16 @@ final class FamilyAligner {
         }
         r = Arrays.copyOf(r, n);
         Arrays.sort(r);
-        return r;
-    }
-
-    private static int lowerBound(long[] a, long key) {
-        int lo = 0;
-        int hi = a.length;
-        while (lo < hi) {
-            int mid = (lo + hi) >>> 1;
-            if (a[mid] < key) {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
+        final int bits = Math.min(2 * ANCHOR_K, 33 - Integer.numberOfLeadingZeros(n));
+        final int shift = 2 * ANCHOR_K - bits;
+        final int[] first = new int[(1 << bits) + 1];
+        for (long x : r) {
+            first[(int) (x >>> 32 + shift) + 1]++;
         }
-        return lo;
+        for (int i = 1; i < first.length; i++) {
+            first[i] += first[i - 1];
+        }
+        return new Index(r, first, shift);
     }
 
     private static byte[] reversed(byte[] s, int from, int to) {
@@ -731,6 +749,10 @@ final class FamilyAligner {
 
         private byte[] data = new byte[256];
         private int size;
+
+        int size() {
+            return size;
+        }
 
         void add(byte b) {
             if (size == data.length) {
