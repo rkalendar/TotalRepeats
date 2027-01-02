@@ -129,6 +129,11 @@ public final class TotalRepeatsSearching {
         microsatellites = search;
     }
 
+    /** The windows in which the share of repeats is written; null = it is not. */
+    public void SetDensity(RepeatDensity.Plan plan) {
+        densityPlan = plan;
+    }
+
     /** The path of the input file of every record in the output folder, for the combined modes. */
     public void SetInputFiles(String[] paths) {
         inputFiles = paths;
@@ -356,6 +361,9 @@ public final class TotalRepeatsSearching {
         }
 
         if (bbL != null) {
+            if (density != null) {
+                density.share(bbL);
+            }
             maskduration = Arrays.stream(maskTime).sum() / 1_000_000_000;   // of all files together
 
             // Combined report + picture use long coordinates and read the sequence
@@ -638,6 +646,9 @@ public final class TotalRepeatsSearching {
         }
 
         if (bbL != null) {
+            if (density != null) {
+                density.share(bbL);
+            }
             SavingGFFLong(ReportFilePath, l, seqslen, bbL, store);
             SavingFamilyTableLong(ReportFilePath, nseq + " sequences", bbL, store, (long) gapslen, fst);
             SavingFamiliesLong(ReportFilePath, bbL, store, sname, fst);
@@ -1034,12 +1045,10 @@ public final class TotalRepeatsSearching {
             final String[] names = sname;
             fonts = CompletableFuture.runAsync(() -> RepeatFigure.makeReady(names));
         }
-        if (microsatellites == null) {
-            withQueue(work);
-            return;
-        }
-        try (MicrosatelliteTable table = new MicrosatelliteTable(microsatellites)) {
+        try (MicrosatelliteTable table = (microsatellites == null) ? null : new MicrosatelliteTable(microsatellites);
+                RepeatDensity windows = (densityPlan == null) ? null : new RepeatDensity(densityPlan, SSRdetection)) {
             microsatelliteTable = table;
+            density = windows;
             withQueue(work);
         }
     }
@@ -1088,8 +1097,12 @@ public final class TotalRepeatsSearching {
 
     private void SavingGFF(String reportfile, int n, int l, int[] h) throws IOException {
         files.add(0, annotations().table(reportfile, n, l, h));         // line by line: one thread and no memory, too
+        final String input = (inputFiles == null) ? filePath : inputFiles[n];
         if (microsatelliteTable != null) {
-            microsatelliteTable.add(inputFiles == null ? filePath : inputFiles[n], sname[n], seq[n], bb, refclust, refsname);
+            microsatelliteTable.add(input, sname[n], seq[n], bb, refclust, refsname);
+        }
+        if (density != null) {
+            density.add(input, filePath + "_" + (n + 1), sname[n], seq[n], bb, refclust, refsname);
         }
         if (writeGff3 || writeBed) {
             String base = reportfile.isEmpty() ? filePath + "_" + (n + 1) : reportfile;
@@ -1317,6 +1330,8 @@ public final class TotalRepeatsSearching {
     private boolean writeBed;           // -bed
     private Microsatellites microsatellites;            // -microsat; null = off
     private MicrosatelliteTable microsatelliteTable;    // the one being written
+    private RepeatDensity.Plan densityPlan;             // -density; null = off
+    private RepeatDensity density;                      // the files being written
     private String[] inputFiles;        // one per record, in the output folder; null = all records are of filePath
     private int msaCopies = -1;         // -msa: copies aligned per family; -1 = off, 0 = all
     private int landscapeCopies = -1;   // -landscape: copies aligned per family; -1 = off, 0 = all

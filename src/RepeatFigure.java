@@ -10,6 +10,7 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Locale;
 
 /**
@@ -450,14 +451,20 @@ final class RepeatFigure {
     /** Draws any part of the figure; {@code b} and {@code z} are the number of the families shown and the rows from one to the next. */
     PngWriter.Painter painter(int k, int n, int l, int b, int z, int width, float dotSize, int[] seqslen) {
         final double nucleotidesPerPixel = (double) width / l;
+        final String[] scale = scale(k, l, seqslen);
         return new PngWriter.Painter() {
+            /** The row behind the last one that a line may cover changes, too: back to white. */
             @Override
-            public boolean blank(int top, int bottom) {
-                boolean blank = top >= OVERVIEW_Y + LINE_REACH;
-                for (int i = 0; blank && i < b; i++) {
-                    blank = bb.get(i).length < 2 || !reaches(clusterRowY(i, z), top, bottom);
+            public BitSet changing(int h) {
+                final BitSet rows = new BitSet(h);
+                rows.set(0, OVERVIEW_Y + LINE_REACH + 2);
+                for (int i = 0; i < b; i++) {
+                    if (bb.get(i).length > 1) {
+                        final int y = clusterRowY(i, z);
+                        rows.set(y - LINE_REACH, y + LINE_REACH + 2);
+                    }
                 }
-                return blank;
+                return rows;
             }
 
             @Override
@@ -466,7 +473,7 @@ final class RepeatFigure {
                 g2d.setColor(Color.WHITE);
                 g2d.fillRect(left, top, right - left, bottom - top);
                 if (top < OVERVIEW_Y + LINE_REACH) {
-                    drawTop(g2d, k, n, l, width, nucleotidesPerPixel, seqslen);
+                    drawTop(g2d, scale, n, width, nucleotidesPerPixel, seqslen);
                 }
                 drawClusters(g2d, b, z, nucleotidesPerPixel, new Rectangle(left, top, right - left, bottom - top));
             }
@@ -474,10 +481,10 @@ final class RepeatFigure {
     }
 
     /** The scale and the names, all of it above the row of all blocks. */
-    private void drawTop(Graphics2D g2d, int k, int n, int l, int width, double nucleotidesPerPixel, int[] seqslen) {
+    private void drawTop(Graphics2D g2d, String[] scale, int n, int width, double nucleotidesPerPixel, int[] seqslen) {
         g2d.setColor(Color.BLACK);
         g2d.setFont(TOP_FONT);
-        drawLinesAndLabels(g2d, k, l, width, seqslen);
+        drawLinesAndLabels(g2d, scale, width);
         if (seqslen.length > 0) {
             int x1 = 0;
             for (int i = 0; i < seqslen.length; i++) {
@@ -521,13 +528,21 @@ final class RepeatFigure {
         g.dispose();
     }
 
-    private void drawLinesAndLabels(Graphics2D g2d, int k, int l, int width, int[] seqslen) {
+    private static void drawLinesAndLabels(Graphics2D g2d, String[] scale, int width) {
         g2d.drawLine(50, 55, width + 50, 55); // top line (x1, y, x2, y)
-        int f = k + 5;
-        int w = width / f;
-        int d = l / f;
-        for (int i = 0; i <= f; i++) {
+        int w = width / (scale.length - 1);
+        for (int i = 0; i < scale.length; i++) {
             g2d.drawLine(i * w + 50, 45, i * w + 50, 55);
+            g2d.drawString(scale[i], 63 + i * w, 44);
+        }
+    }
+
+    /** The positions along the scale; in a figure of several sequences they begin anew with each. */
+    private static String[] scale(int k, int l, int[] seqslen) {
+        int f = k + 5;
+        int d = l / f;
+        final String[] labels = new String[f + 1];
+        for (int i = 0; i <= f; i++) {
             int v = 1 + i * d;
             if (v > l) {
                 v = l;
@@ -538,8 +553,9 @@ final class RepeatFigure {
                     break;
                 }
             }
-            g2d.drawString(String.format(Locale.ROOT, "%,d", v), 63 + i * w, 44);
+            labels[i] = formatThousands(v);
         }
+        return labels;
     }
 
     /**

@@ -23,17 +23,17 @@ public class TotalRepeats {
     /** Release identifier, printed by -version, in the help header, at the start of
      *  every run and in the header of every annotation table, so that any output
      *  file can be traced to the build that produced it. */
-    public static final String VERSION = "4.12.0";
+    public static final String VERSION = "4.13.0";
 
     /** Boolean mode flags, canonical form: leading dashes stripped, lowercased. */
     private static final Set<String> KNOWN_FLAGS = Set.of(
             "amask", "nossr", "normal", "vector", "contain", "extunique",
             "maskonly", "readgff", "readmask", "maskscomp", "extract", "collate",
-            "joint", "combinemask", "homology", "seqshow", "msa", "gff3", "bed", "landscape", "sensitive", "split", "insertions", "microsat");
+            "joint", "combinemask", "homology", "seqshow", "msa", "gff3", "bed", "landscape", "sensitive", "split", "insertions", "microsat", "density");
 
     /** key=value option keys, canonical form: leading dashes stripped, lowercased. */
     private static final Set<String> KNOWN_KEYS = Set.of(
-            "out", "lib", "ref", "kmer", "sln", "gap", "imgx", "flanks", "flangs", "image", "pangroup", "msa", "landscape", "homology", "microsat");
+            "out", "lib", "ref", "kmer", "sln", "gap", "imgx", "flanks", "flangs", "image", "pangroup", "msa", "landscape", "homology", "microsat", "density");
 
     /** Set by {@link #error}; decides the exit status. */
     private static boolean failed;
@@ -290,6 +290,24 @@ public class TotalRepeats {
                     System.err.println("Warning: -microsat has no effect here: this mode writes no annotation table");
                 }
             }
+            // -density / -density=50k/10: the share of repeats in windows along the sequences, for genome browsers.
+            RepeatDensity.Plan density = null;
+            if (opts.containsKey("density") || flagSet.contains("density")) {
+                if (opts.containsKey("density")) {
+                    density = RepeatDensity.plan(opts.get("density"));
+                    if (density == null) {
+                        System.err.println("Warning: -density=" + opts.get("density") + " not recognised (the length of the windows in bp, at least "
+                                + RepeatDensity.LEAST_WINDOW + ", such as 50000, 50k or 1m, and behind a slash the number of families that have files"
+                                + " of their own, at most " + RepeatDensity.MOST_FAMILIES + ", such as 50k/10); using 100k");
+                    }
+                }
+                if (density == null) {
+                    density = new RepeatDensity.Plan(RepeatDensity.DEFAULT_WINDOW, 0);
+                }
+                if (maskonly || extupmask || readgff || extract || maskfiles || combine == 4) {
+                    System.err.println("Warning: -density has no effect here: this mode writes no annotation table");
+                }
+            }
             // -insertions: the repeats that a genome lacks where another has them
             final boolean insertions = flagSet.contains("insertions");
             if (insertions && (maskonly || extupmask || readgff || extract || maskfiles || combine < 1 || combine > 3)) {
@@ -359,7 +377,7 @@ public class TotalRepeats {
                     }
 
                     if (combine > 0) {
-                        TotalRepeatsCombinedResult(combine, reffile, filelist, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, microsats, ssrdetect, outdir, panByFile, between, insertions);
+                        TotalRepeatsCombinedResult(combine, reffile, filelist, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, microsats, density, ssrdetect, outdir, panByFile, between, insertions);
                         return;
                     }
 
@@ -383,7 +401,7 @@ public class TotalRepeats {
                         for (String nfile : filelist) {
                             if (nfile != null) {
                                 try {
-                                    ReadingMaskFile(nfile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, microsats, ssrdetect, outdir);
+                                    ReadingMaskFile(nfile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, microsats, density, ssrdetect, outdir);
                                 } catch (Exception e) {
                                     error("Failed to open file: " + nfile + " — " + e.getMessage());
                                 }
@@ -421,7 +439,7 @@ public class TotalRepeats {
                     for (String nfile : filelist) {
                         if (nfile != null) {
                             try {
-                                TotalRepeatsResult(nfile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, microsats, ssrdetect, outdir, false, false, false);
+                                TotalRepeatsResult(nfile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, microsats, density, ssrdetect, outdir, false, false, false);
                             } catch (Exception e) {
                                 error("Failed to open file: " + nfile + " — " + e.getMessage());
                             }
@@ -435,7 +453,7 @@ public class TotalRepeats {
                         return;
                     }
                     if (readmask) {
-                        ReadingMaskFile(infile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, microsats, ssrdetect, outdir);
+                        ReadingMaskFile(infile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, microsats, density, ssrdetect, outdir);
                         return;
                     }
                     if (readgff) {
@@ -451,7 +469,7 @@ public class TotalRepeats {
                         return;
                     }
 
-                    TotalRepeatsResult(infile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, microsats, ssrdetect, outdir, combine == 2, !panByFile, insertions);
+                    TotalRepeatsResult(infile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, microsats, density, ssrdetect, outdir, combine == 2, !panByFile, insertions);
                 }
             } else {
                 // No file or folder to analyse: report the problem and show usage.
@@ -571,6 +589,14 @@ public class TotalRepeats {
             "                       of its own format (default: off)",
             "  -bed                 Also write the repeat blocks as BED, <output>.bed, for genome",
             "                       browsers and bedtools (default: off)",
+            "  -density, -density=<bp>",
+            "                       Also write the share of repeats in windows along the sequences as",
+            "                       bedGraph, <input>.density.bedgraph, for genome browsers: percent of",
+            "                       the known bases, in windows of 100 kb or of the length given, such",
+            "                       as -density=50000, 50k or 1m (default: off)",
+            "  -density=100k/10     The same, and a file for the STRs and for each of the 10 largest",
+            "                       families (at most 100), <input>.density.family_<ClusterID>.bedgraph;",
+            "                       for a genome of many sequences together with -joint",
             "  -microsat            Also write a table of the microsatellites (units of 1-6 bp), one per",
             "                       input file, <input>.microsat.tsv: motif, number of units, place,",
             "                       purity, and the repeat block within 100 bp (default: off).",
@@ -729,8 +755,8 @@ public class TotalRepeats {
             return true;                                  // tables of the families
         }
         if (n.endsWith(BrowserTracks.GFF3_SUFFIX) || n.endsWith(BrowserTracks.BED_SUFFIX)
-                || n.endsWith(MicrosatelliteTable.SUFFIX) || n.endsWith(MicrosatelliteAlleles.SUFFIX)) {
-            return true;                                  // written by -gff3, -bed and -microsat
+                || RepeatDensity.isFile(n) || n.endsWith(MicrosatelliteTable.SUFFIX) || n.endsWith(MicrosatelliteAlleles.SUFFIX)) {
+            return true;                                  // written by -gff3, -bed, -density and -microsat
         }
         if (n.endsWith(".report")) {
             // -extunique writes the extracted unique blocks as FASTA records under
@@ -769,7 +795,7 @@ public class TotalRepeats {
     private static void TotalRepeatsCombinedResult(int combine, String reffile, String[] filelist,
             int kmer, int seqlen, int gap, int flanksshow, int imgx, boolean seqshow,
             int width, int hight, boolean maskonly, boolean amask, boolean fst, int clusterMode, int msa, int landscape,
-            boolean sensitive, boolean split, boolean gff3, boolean bed, Microsatellites microsats, boolean ssr, String outdir, boolean panByFile, boolean between, boolean insertions) throws IOException {
+            boolean sensitive, boolean split, boolean gff3, boolean bed, Microsatellites microsats, RepeatDensity.Plan density, boolean ssr, String outdir, boolean panByFile, boolean between, boolean insertions) throws IOException {
 
         long startTime = System.nanoTime();
 
@@ -875,6 +901,7 @@ public class TotalRepeats {
         s2.SetSplitting(split);
         s2.SetBrowserTracks(gff3, bed);
         s2.SetMicrosatellites(microsats);
+        s2.SetDensity(density);
         s2.SetBetweenGenomes(between);
         s2.SetInsertions(insertions);
         if (panByFile) {
@@ -930,7 +957,7 @@ public class TotalRepeats {
      */
     private static void TotalRepeatsResult(String infile, String reffile, int kmer, int seqlen,
             int gap, int flanksshow, int imgx, boolean seqshow, int width, int hight,
-            boolean maskonly, boolean amask, boolean fst, int clusterMode, int msa, int landscape, boolean sensitive, boolean split, boolean gff3, boolean bed, Microsatellites microsats, boolean ssr, String outdir,
+            boolean maskonly, boolean amask, boolean fst, int clusterMode, int msa, int landscape, boolean sensitive, boolean split, boolean gff3, boolean bed, Microsatellites microsats, RepeatDensity.Plan density, boolean ssr, String outdir,
             boolean joint, boolean records, boolean insertions) {
         try {
             long startTime = System.nanoTime();
@@ -968,6 +995,7 @@ public class TotalRepeats {
             s2.SetSplitting(split);
             s2.SetBrowserTracks(gff3, bed);
             s2.SetMicrosatellites(microsats);
+            s2.SetDensity(density);
             s2.SetFlanks(flanksshow);
             final String base = resolveOutputDir(infile, outdir) + File.separator + new File(infile).getName();
             s2.SetFileName(base);
@@ -1001,6 +1029,9 @@ public class TotalRepeats {
                 if (joint) {
                     System.err.println("Warning: " + (insertions ? "-joint and -insertions have" : "-joint has")
                             + " no effect here: the file holds one sequence");
+                }
+                if (density != null && density.families() > 0 && rf.getSequenceCount() > 1 && !maskonly) {
+                    System.out.println("The families of every sequence are numbered anew, so each has density files of its own; -joint gives one per family");
                 }
                 s2.Run(imgx, fst);
             }
@@ -1180,7 +1211,7 @@ public class TotalRepeats {
 
     private static void ReadingMaskFile(String inputFile, String reffile, int kmer, int seqlen,
             int gap, int flanksshow, int imgx, boolean seqshow, int width, int hight,
-            boolean fst, int clusterMode, int msa, int landscape, boolean sensitive, boolean split, boolean gff3, boolean bed, Microsatellites microsats, boolean ssr, String outdir) {
+            boolean fst, int clusterMode, int msa, int landscape, boolean sensitive, boolean split, boolean gff3, boolean bed, Microsatellites microsats, RepeatDensity.Plan density, boolean ssr, String outdir) {
         try {
             FastaReader rf = FastaReader.fromPathRaw(Paths.get(inputFile));
 
@@ -1211,6 +1242,7 @@ public class TotalRepeats {
             s2.SetSplitting(split);
             s2.SetBrowserTracks(gff3, bed);
             s2.SetMicrosatellites(microsats);
+            s2.SetDensity(density);
             s2.SetFlanks(flanksshow);
             s2.SetFileName(resolveOutputDir(inputFile, outdir) + File.separator + new File(inputFile).getName());
 
