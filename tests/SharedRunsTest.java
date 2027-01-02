@@ -149,7 +149,7 @@ final class SharedRunsTest {
             String container = (t % 3 == 0) ? mutate(rnd, base.substring(0, 40).repeat(1 + rnd.nextInt(30)), 0.1, 0.01)
                     : dna(rnd, rnd.nextInt(200)) + base + dna(rnd, rnd.nextInt(200)) + base;
             String query = mutate(rnd, (t % 3 == 0) ? base.substring(0, 40).repeat(1 + rnd.nextInt(20)) : base, 0.15, 0.01);
-            int want = plain(container, query);
+            int want = plain(container, query, K);
             SharedRuns built = new SharedRuns(container, K);
             differ += (built.covered(query) == want) ? 0 : 1;
             for (int bases : new int[]{1, query.length() / 2, want, want + 1, query.length()}) {
@@ -160,6 +160,29 @@ final class SharedRunsTest {
         TestRunner.eq("the runs are those of the plain definition", 0, differ);
         TestRunner.eq("stopping early gives the same answer", 0, undecided);
         TestRunner.ok("the fixture has shared runs", covered > 150);
+
+        // K-mers that stand side by side in both are taken at once. Such a row must end at letters that are no
+        // bases, and where the next k-mer has other places: here pieces of the container are there twice.
+        int mistaken = 0, rows = 0, turnedWrong = 0;
+        for (int t = 0; t < 240; t++) {
+            int k = new int[]{5, 11, 17, 21}[t % 4];
+            String end = dna(rnd, 60 + rnd.nextInt(200)), inner = dna(rnd, 40 + rnd.nextInt(300));
+            String element = end + inner + mutate(rnd, end, 0.03, 0.005) + dna(rnd, rnd.nextInt(60)) + inner.substring(20);
+            String query = element.substring(rnd.nextInt(50)) + end;
+            query = (t % 3 == 0) ? query : mutate(rnd, query, 0.08 * rnd.nextDouble(), 0.005);
+            String container = (t % 5 < 2) ? scattered(rnd, element, 0.01) : element;
+            query = (t % 5 == 1 || t % 5 == 2) ? scattered(rnd, query, 0.01) : query;
+            SharedRuns built = new SharedRuns(container, k);
+            int want = plain(container, query.replace('n', 'x'), k);
+            mistaken += (built.covered(query) == want) ? 0 : 1;
+            rows += (want > query.length() / 2) ? 1 : 0;
+            for (int bases : new int[]{query.length() / 2, want, want + 1}) {
+                turnedWrong += built.covers(Dna.ComplementDNA(query), 0, query.length(), true, bases) == (want >= bases) ? 0 : 1;
+            }
+        }
+        TestRunner.eq("rows of shared k-mers end where those of the plain definition do", 0, mistaken);
+        TestRunner.eq("and so they do on the other strand", 0, turnedWrong);
+        TestRunner.ok("the fixture has long rows: " + rows + " of 240", rows > 150);
 
         // A container with very many diagonals takes another way, k-mers first and then their places.
         int other = 0, yes = 0;
@@ -237,17 +260,17 @@ final class SharedRunsTest {
     }
 
     /** The definition of {@link SharedRuns#covered}, diagonal by diagonal. */
-    private static int plain(String container, String query) {
+    private static int plain(String container, String query, int k) {
         boolean[] in = new boolean[query.length()];
         for (int d = -query.length(); d < container.length(); d++) {
             int first = -1, last = -1;
-            for (int i = Math.max(0, -d); i + K <= query.length() + 1; i++) {
-                boolean end = i + K > query.length() || i + d + K > container.length();
-                if (!end && !container.startsWith(query.substring(i, i + K), i + d)) {
+            for (int i = Math.max(0, -d); i + k <= query.length() + 1; i++) {
+                boolean end = i + k > query.length() || i + d + k > container.length();
+                if (!end && !container.startsWith(query.substring(i, i + k), i + d)) {
                     continue;
                 }
                 if (first >= 0 && (end || i - last > SharedRuns.MAX_GAP)) {
-                    for (int p = first; last - first >= K / 2 && p < last + K; p++) {
+                    for (int p = first; last - first >= k / 2 && p < last + k; p++) {
                         in[p] = true;
                     }
                     first = -1;
@@ -264,6 +287,17 @@ final class SharedRunsTest {
             n += x ? 1 : 0;
         }
         return n;
+    }
+
+    /** The sequence with an n in the place of some letters. */
+    private static String scattered(Random rnd, String s, double rate) {
+        StringBuilder sb = new StringBuilder(s);
+        for (int i = 0; i < s.length(); i++) {
+            if (rnd.nextDouble() < rate) {
+                sb.setCharAt(i, 'n');
+            }
+        }
+        return sb.toString();
     }
 
     /** Substitutions and insertions / deletions of 1 to 5 bases, at the given rates per base. */

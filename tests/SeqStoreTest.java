@@ -68,5 +68,15 @@ final class SeqStoreTest {
         TestRunner.eq("empty segment: length", 4, withEmpty.length());
         TestRunner.eq("empty segment: substring spans it", "acgt", withEmpty.substring(0, 4));
         TestRunner.eq("empty segment: charAt after it", 'g', withEmpty.charAt(2));
+
+        // ── stretches handed over one by one ──
+        for (long[] range : new long[][]{{0, 0}, {4, 4}, {9, 9}, {0, 3}, {1, 2}, {3, 7}, {4, 6}, {7, 9}, {1, 4}, {2, 8}, {0, 9}, {6, 7}, {6, 8}}) {
+            StringBuilder read = new StringBuilder();
+            s.read(range[0], range[1], read::append);
+            TestRunner.eq("read from " + range[0] + " to " + range[1], s.substring(range[0], range[1]), read.toString());
+        }
+        StringBuilder read = new StringBuilder();
+        withEmpty.read(1, 4, read::append);
+        TestRunner.eq("read over an empty segment", "cgt", read.toString());
     }
 }

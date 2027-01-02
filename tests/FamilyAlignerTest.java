@@ -52,6 +52,44 @@ final class FamilyAlignerTest {
         }
         TestRunner.eq("300 random pairs: score is the brute-force optimum", 0, bad);
         TestRunner.ok("most of them do align", aligned > 250);
+
+        // so many cells that a good alignment is looked for first
+        bad = 0;
+        for (int t = 0; t < 60; t++) {
+            String seed = dna(rnd, 400 + rnd.nextInt(2000));
+            int a = rnd.nextInt(200);
+            String copy = dna(rnd, rnd.nextInt(200))
+                    + mutate(rnd, seed.substring(a, a + 50 + rnd.nextInt(150)), 0.02 * (t % 12), 0.02)
+                    + dna(rnd, 200);
+            byte[] s = FamilyAligner.encode(t % 5 == 0 ? seed + seed.substring(100) : seed);
+            byte[] q = FamilyAligner.encode(t % 7 == 0 ? copy.substring(0, 90) + "n" + copy.substring(90) : copy);
+            FamilyAligner al = new FamilyAligner(s);
+            FamilyAligner.Alignment r = al.align(q);
+            int best = ScoreScanTest.plain(q, s, true)[0];
+            boolean is = best >= al.minimalScore(q);
+            bad += (r == null) == is ? 1 : 0;
+            if (r != null) {
+                int again = FamilyAligner.score(q, r.copyStart(), s, r.seedStart(), r.ops());
+                bad += (r.score() == best && again == best) ? 0 : 1;
+            }
+        }
+        TestRunner.eq("60 long pairs: also the optimum", 0, bad);
+
+        // every sixth base differs, and so do the flanks: there is no k-mer to begin with
+        bad = 0;
+        for (int t = 0; t < 10; t++) {
+            byte[] core = FamilyAligner.encode(dna(rnd, 90));
+            byte[] q = new byte[300];
+            byte[] s = new byte[900];
+            Arrays.fill(s, (byte) 1);            // the flanks: A in the copy, C in the seed
+            System.arraycopy(core, 0, s, 400, core.length);
+            for (int i = 0; i < core.length; i++) {
+                q[100 + i] = (byte) (i % 6 == 5 ? core[i] ^ 1 : core[i]);
+            }
+            FamilyAligner.Alignment r = new FamilyAligner(s).align(q);
+            bad += (r != null && r.score() == ScoreScanTest.plain(q, s, true)[0]) ? 0 : 1;
+        }
+        TestRunner.eq("10 pairs without a common k-mer: also the optimum", 0, bad);
     }
 
     /** Of equal alignments the one that ends first in the copy, then in the seed; unknown bases match nothing. */

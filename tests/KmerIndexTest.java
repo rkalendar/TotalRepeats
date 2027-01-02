@@ -39,7 +39,7 @@ final class KmerIndexTest {
                 total += sets[i].length;
             }
             total = (k == 5) ? 1 << 12 : (k == 7) ? 1 << 13 : total;     // enough for a list per code
-            KmerIndex index = KmerIndex.build(sets.length, k, 1, total, i -> sets[i]);
+            KmerIndex index = KmerIndex.build(sets.length, k, 1, total, texts(sets, k));
             KmerIndex.Tally tally = new KmerIndex.Tally(sets.length);
             int bad = 0;
             for (int q = 0; q < sets.length; q++) {
@@ -57,7 +57,7 @@ final class KmerIndexTest {
             TestRunner.eq("the same in stretches, k = " + k, 0, bad);
 
             // items leave for good; k-mers held once are not in the index
-            KmerIndex live = KmerIndex.build(sets.length, k, 2, total, i -> sets[i]);
+            KmerIndex live = KmerIndex.build(sets.length, k, 2, total, texts(sets, k));
             bad = 0;
             int before = 0;                                      // items that are gone from the index: the others moved up
             for (int q = 0; q < sets.length; q++) {
@@ -87,7 +87,7 @@ final class KmerIndexTest {
         }
         int bad = 0;
         for (long total : new long[]{120000, 1 << 21}) {             // sorted, and dealt into numbered lists
-            KmerIndex skewed = KmerIndex.build(sets.length, 11, 2, total, i -> sets[i]);
+            KmerIndex skewed = KmerIndex.build(sets.length, 11, 2, total, texts(sets, 11));
             KmerIndex.Tally tally = new KmerIndex.Tally(sets.length);
             bad = 0;
             for (int q = 0; q < sets.length; q++) {
@@ -118,70 +118,47 @@ final class KmerIndexTest {
         String twice = SequencesClusteringTest.dna(rnd, 150), text = twice + SequencesClusteringTest.dna(rnd, 400) + twice
                 + SequencesClusteringTest.dna(rnd, 200) + "acgtacggtca".repeat(20);
         int positions = text.length() - 11 + 1, partLength = SharedRuns.partLength(positions);
-        long[] inParts = SequencesClustering.inParts(text, 0, positions, 11);
+        String[] kmers = java.util.stream.IntStream.range(0, positions).mapToObj(p -> text.substring(p, p + 11)).distinct().toArray(String[]::new);
         int turn = 0;
         long atOnce = KmerIndex.dealtAtOnce;
         // Few k-mers are sorted, many are listed by their code. The bound on their number decides.
         // With millions of items an entry has fewer bits for the parts: some are not known then.
-        // The k-mers of the first look are kept for the second one, or asked for again.
+        // All entries are dealt at once, or a few at a time.
         for (int items : new int[]{2, 2, 2, 1 << 23, 1 << 23}) {
-            boolean listed = turn++ > 0, many = items > 2, twiceAsked = turn % 2 == 0;
-            KmerIndex.dealtAtOnce = twiceAsked ? 1 << 20 : 1 << 26;
-            KmerIndex parts = KmerIndex.build(items, 11, 1, listed ? 1 << 24 : 2 * positions, i -> (i < items - 2) ? new long[0] : inParts);
+            boolean listed = turn++ > 0, many = items > 2, few = turn % 2 == 0;
+            KmerIndex.dealtAtOnce = few ? 500 : 1 << 26;
+            KmerIndex parts = KmerIndex.build(items, 11, 1, listed ? 1 << 24 : 2 * positions, (i, letters) -> letters.add(text, 0, (i < items - 2) ? 0 : text.length()));
             bad = 0;
             int unknown = 0, several = 0;
-            for (long word : inParts) {
-                long code = word & (1L << 22) - 1;
+            for (String kmer : kmers) {
+                long code = code(kmer);
                 KmerIndex.Tally one = new KmerIndex.Tally(2);
                 KmerIndex.Located found = parts.from(parts.locate(new long[]{code}), items - 2);
                 parts.count(found, one, items - 2, items);
-                StringBuilder kmer = new StringBuilder();
-                for (int b = 20; b >= 0; b -= 2) {
-                    kmer.append("acgt".charAt((int) (code >>> b) & 3));
-                }
-                int first = text.indexOf(kmer.toString()) / partLength, last = text.lastIndexOf(kmer.toString()) / partLength;
+                int first = text.indexOf(kmer) / partLength, last = text.lastIndexOf(kmer) / partLength;
                 int want = (2 << last) - (1 << first), got = one.parts(1, false);
                 several += (first < last) ? 1 : 0;
                 unknown += (got != want && got == KmerIndex.ALL_PARTS) ? 1 : 0;
                 bad += (got == want || (many && last > first + 1 && got == KmerIndex.ALL_PARTS)) ? 0 : 1;
             }
-            String which = (many ? ", many items" : listed ? ", listed" : ", sorted") + (listed && twiceAsked ? ", asked twice" : "");
+            String which = (many ? ", many items" : listed ? ", listed" : ", sorted") + (listed && few ? ", dealt a few at a time" : "");
             TestRunner.eq("a k-mer is reported in its parts of the item" + which, 0, bad);
             TestRunner.ok("k-mers in several parts: " + several + ", not known: " + unknown, several > 100 && (unknown > 50) == many);
         }
         KmerIndex.dealtAtOnce = atOnce;
-        TestRunner.eq("the k-mers in parts are the distinct k-mers",
-                java.util.stream.IntStream.range(0, positions).mapToObj(p -> text.substring(p, p + 11)).distinct().count(), (long) inParts.length);
-
-        // The same table serves one text after another, and must be clear for each.
         bad = 0;
-        for (int t = 0; t < 400; t++) {
-            String s = SequencesClusteringTest.dna(rnd, 11 + rnd.nextInt(t % 20 == 0 ? 9000 : 400)) + "ac".repeat(rnd.nextInt(40));
-            s = (t % 3 == 0) ? s.replace("gt", "gn") + s : s;
-            int n = s.length() - 10 - t % 2, length = SharedRuns.partLength(n);
-            java.util.Map<Long, int[]> want = new java.util.HashMap<>();
-            for (int p = 0; p < n; p++) {
-                long code = 0;
-                for (int i = p; i < p + 11 && code >= 0; i++) {
-                    int b = "acgt".indexOf(s.charAt(i));
-                    code = (b < 0) ? -1 : code << 2 | b;
+        for (int bits = 0; bits <= 8; bits++) {
+            for (int first = 1; first <= KmerIndex.PARTS; first++) {
+                for (int last = first, more = 0; last <= KmerIndex.PARTS; last++, more++) {
+                    // One number after another for stretches of 1 part, of 2 parts, and so on; 0 if it has too many bits.
+                    int number = more * (2 * KmerIndex.PARTS + 1 - more) / 2 + first, want = (number >>> bits == 0) ? number : 0;
+                    int from = (first >>> bits == 0) ? first : 0, to = (last >>> bits == 0) ? last : 0;
+                    bad += (KmerIndex.partsUpTo(from, to, bits) == (from == 0 || to == 0 ? 0 : want)) ? 0 : 1;
                 }
-                if (code >= 0) {
-                    want.computeIfAbsent(code, c -> new int[]{0, 0});
-                    int[] parts = want.get(code);
-                    parts[0] = (parts[1] == 0) ? p / length : parts[0];
-                    parts[1] = p / length + 1;
-                }
-            }
-            long[] got = SequencesClustering.inParts(s, 0, n, 11);
-            bad += (got.length == want.size()) ? 0 : 1;
-            for (long w : got) {
-                int[] parts = want.remove(w & (1L << 22) - 1);
-                bad += (parts != null && KmerIndex.partsUpTo((int) (w >>> 22), parts[1] - 1) == (int) (w >>> 22)
-                        && KmerIndex.partsUpTo(parts[0] + 1, parts[1] - 1) == (int) (w >>> 22)) ? 0 : 1;
             }
         }
-        TestRunner.eq("the parts of every k-mer of one text after another", 0, bad);
+        TestRunner.eq("the numbers of the parts fit in their bits, or are 0", 0, bad);
+        asInTheTexts(rnd);
         inTurns(rnd);
         fromAnyItem(rnd);
         fewerAndFewer(rnd);
@@ -191,7 +168,7 @@ final class KmerIndexTest {
         long[] mixed = Arrays.stream(many).map(c -> (c % 3 == 0) ? KmerIndex.reverseComplement(c, 11) : c).toArray();
         for (long total : new long[]{400000, 1 << 24}) {
             String how = (total == 1 << 24) ? ", listed" : ", sorted";
-            KmerIndex large = KmerIndex.build(3, 11, 1, total, i -> (i == 1) ? mixed : Arrays.copyOf(many, 70000 * (i / 2) + 5));
+            KmerIndex large = KmerIndex.build(3, 11, 1, total, texts(new long[][]{Arrays.copyOf(many, 5), mixed, Arrays.copyOf(many, 70005)}, 11));
             KmerIndex.Tally big = new KmerIndex.Tally(3);
             large.count(large.locate(many), big);
             long turned = Arrays.stream(many).filter(c -> c % 3 == 0).count();
@@ -218,11 +195,151 @@ final class KmerIndexTest {
         }
 
         TestRunner.ok("an index of no k-mers finds nothing",
-                KmerIndex.build(3, 11, 1, 0, i -> new long[0]).locate(new long[]{1, 2, 3}).lists() == 0);
+                KmerIndex.build(3, 11, 1, 0, (i, letters) -> { }).locate(new long[]{1, 2, 3}).lists() == 0);
         TestRunner.ok("k-mers and items that do not fit in a word are refused",
-                KmerIndex.build(100000, 23, 1, 10, i -> new long[0]) == null);
+                KmerIndex.build(100000, 23, 1, 10, (i, letters) -> { }) == null);
         TestRunner.ok("more words than an array holds are refused",
-                KmerIndex.build(3, 11, 1, 1L << 31, i -> new long[0]) == null);
+                KmerIndex.build(3, 11, 1, 1L << 31, (i, letters) -> { }) == null);
+    }
+
+    /** The k-mers of every set one after another, with an unknown base between them. */
+    private static KmerIndex.Texts texts(long[][] sets, int k) {
+        final String[] texts = Arrays.stream(sets).map(set -> {
+            final StringBuilder s = new StringBuilder();
+            for (long code : set) {
+                s.append(kmer(code, k)).append('n');
+            }
+            return s.toString();
+        }).toArray(String[]::new);
+        return (i, letters) -> letters.add(texts[i], 0, texts[i].length());
+    }
+
+    private static String kmer(long code, int k) {
+        final StringBuilder s = new StringBuilder();
+        for (int b = 2 * k - 2; b >= 0; b -= 2) {
+            s.append("acgt".charAt((int) (code >>> b) & 3));
+        }
+        return s.toString();
+    }
+
+    /** The code of a k-mer, or -1 if one of its letters is no base. */
+    private static long code(String kmer) {
+        long code = 0;
+        for (int i = 0; i < kmer.length() && code >= 0; i++) {
+            final int b = "acgtACGT".indexOf(kmer.charAt(i));
+            code = (b < 0) ? -1 : code << 2 | b & 3;
+        }
+        return code;
+    }
+
+    /**
+     * Everything the index says of every k-mer, against a plain look through the texts. They have repeats in both
+     * orientations, unknown bases, capitals, and some have fewer letters than a k-mer. What an item has is
+     * expected as the strands, the first place and the last one.
+     */
+    private static void asInTheTexts(Random rnd) {
+        final int few = 300;
+        final long atOnce = KmerIndex.dealtAtOnce;
+        for (int k : new int[]{5, 11, 25}) {                      // with k = 25 few bits are left for the parts
+            final String[] texts = new String[few];
+            // k-mer -> item and strand -> first and last part
+            final java.util.Map<Long, java.util.Map<Integer, int[]>> want = new java.util.HashMap<>();
+            final int[] sizes = new int[few];
+            final String shared = SequencesClusteringTest.dna(rnd, 300);
+            long total = 0;
+            int most = 0;
+            for (int i = 0; i < few; i++) {
+                texts[i] = text(rnd, i, k, shared);
+                final int positions = Math.max(0, texts[i].length() - k + 1), length = SharedRuns.partLength(positions);
+                total += positions;
+                for (int p = 0; p < positions; p++) {
+                    final long code = code(texts[i].substring(p, p + k)), rc = KmerIndex.reverseComplement(code, k);
+                    if (code < 0) {
+                        continue;
+                    }
+                    final int[] parts = want.computeIfAbsent(Math.min(code, rc), c -> new java.util.HashMap<>())
+                            .computeIfAbsent(2 * i + (rc < code ? 1 : 0), e -> new int[]{-1, 0});
+                    sizes[i] += (parts[0] < 0) ? 1 : 0;
+                    parts[0] = (parts[0] < 0) ? p / length : parts[0];
+                    parts[1] = p / length;
+                    most = Math.max(most, parts[1] - parts[0]);
+                }
+            }
+            TestRunner.eq("some k-mers stand in the first and in the last part, k = " + k, KmerIndex.PARTS - 1, most);
+            for (int way = 0; way < (k > 11 ? 2 : 5); way++) {
+                // Sorted or listed; k-mers of one entry left out or not; few bits for the parts as there are many items.
+                final boolean listed = k < 11 || way > 1;
+                final int items = (way == 4) ? 1 << 22 : few, before = items - few, minHolders = 1 + way % 2;
+                KmerIndex.dealtAtOnce = (way == 3) ? total / 4 : atOnce;
+                final KmerIndex index = KmerIndex.build(items, k, minHolders, (listed && k == 11) ? 1 << 24 : total, (i, letters) -> {
+                    if (i >= before) {                           // in two pieces
+                        final String s = texts[i - before];
+                        letters.add(s, 0, s.length() / 3);
+                        letters.add(s, s.length() / 3, s.length());
+                    }
+                });
+                // Number of bits for the parts: see KmerIndex.build.
+                final int numberBits = 33 - Integer.numberOfLeadingZeros(items), bits = Math.min(8, Math.min(31, listed ? 31 : 63 - 2 * k) - numberBits);
+                final KmerIndex.Tally tally = new KmerIndex.Tally(few);
+                int bad = 0, unknown = 0, leftOut = 0;
+                for (long code : want.keySet()) {
+                    final java.util.Map<Integer, int[]> holders = want.get(code);
+                    for (boolean turned : new boolean[]{false, true}) {
+                        final long asked = turned ? KmerIndex.reverseComplement(code, k) : code;
+                        final KmerIndex.Located located = index.locate(new long[]{asked});
+                        if (holders.size() < minHolders) {
+                            leftOut++;
+                            bad += (located.lists() == 0) ? 0 : 1;
+                            continue;
+                        }
+                        index.count(index.from(located, before), tally, before, items);
+                        bad += (tally.n == holders.keySet().stream().mapToInt(e -> e / 2).distinct().count()) ? 0 : 1;
+                        for (int t = 0; t < 2 * tally.n; t++) {
+                            final int e = 2 * tally.touched[t / 2] + t % 2;
+                            final int[] parts = holders.get(e);
+                            final boolean opposite = (e % 2 == 1) != turned;
+                            final int count = opposite ? tally.opposite(e / 2) : tally.same(e / 2), got = tally.parts(e / 2, opposite);
+                            int all = 0;
+                            if (parts != null) {
+                                final int more = parts[1] - parts[0], number = more * (2 * KmerIndex.PARTS + 1 - more) / 2 + parts[0] + 1;
+                                all = (number < 1 << bits) ? (2 << parts[1]) - (1 << parts[0]) : KmerIndex.ALL_PARTS;
+                                unknown += (number < 1 << bits) ? 0 : 1;
+                            }
+                            bad += (count == (parts == null ? 0 : 1) && got == all) ? 0 : 1;
+                        }
+                        tally.clear();
+                    }
+                }
+                for (int i = 0; i < few; i++) {
+                    bad += (index.size(before + i) == sizes[i]) ? 0 : 1;
+                }
+                final long[] absent = (k > 11 ? rnd.longs(1 << 16, 0, 1L << 2 * k) : java.util.stream.LongStream.range(0, 1L << 2 * k))
+                        .filter(c -> !want.containsKey(Math.min(c, KmerIndex.reverseComplement(c, k)))).toArray();
+                bad += index.locate(absent).lists();
+                final String which = ", k = " + k + (listed ? ", listed" : ", sorted") + ", way " + way;
+                TestRunner.eq("the index has what the texts have" + which, 0, bad);
+                TestRunner.ok("k-mers left out: " + leftOut + ", parts not known: " + unknown + which,
+                        (leftOut > 0) == (minHolders > 1 && k > 5) && (unknown > 0) == (bits < 8));
+            }
+        }
+        KmerIndex.dealtAtOnce = atOnce;
+    }
+
+    private static String text(Random rnd, int i, int k, String shared) {
+        if (i % 25 == 24) {
+            return SequencesClusteringTest.dna(rnd, i / 25 * 2 * k / 23);            // also shorter than a k-mer, or one of them
+        }
+        final String own = SequencesClusteringTest.dna(rnd, 20 + rnd.nextInt((i % 20 == 0) ? 4000 : 300));
+        final int from = rnd.nextInt(200);
+        final String piece = shared.substring(from, from + 30 + rnd.nextInt(70));
+        String s = switch (i % 5) {
+            case 0 -> own + "ac".repeat(rnd.nextInt(40)) + piece;
+            case 1 -> piece + own + Dna.ComplementDNA(own) + piece;
+            case 2 -> own.replace("gt", "gn") + own + piece;
+            case 3 -> "a".repeat(rnd.nextInt(60)) + piece + own.toUpperCase() + "t".repeat(rnd.nextInt(60));
+            default -> own + "acgtacggtca".repeat(20);
+        };
+        return (i % 7 == 0) ? s + "-" + s : s;
     }
 
     /** The lists are the same when their entries are dealt a few at a time, or all at once. */
@@ -241,7 +358,7 @@ final class KmerIndexTest {
         int lone = 0;
         for (long atOnce : new long[]{before, 3000, 1}) {
             KmerIndex.dealtAtOnce = atOnce;
-            KmerIndex index = KmerIndex.build(sets.length, 7, 2, 1 << 16, i -> sets[i]);
+            KmerIndex index = KmerIndex.build(sets.length, 7, 2, 1 << 16, texts(sets, 7));
             int wrong = 0;
             lone = 0;
             for (long code = 0; code < 1 << 14; code++) {
@@ -286,7 +403,7 @@ final class KmerIndexTest {
                         .mapToLong(j -> rnd.nextBoolean() ? pool[j] : KmerIndex.reverseComplement(pool[j], k)).sorted().toArray();
                 total += sets[i].length;
             }
-            KmerIndex index = KmerIndex.build(sets.length, k, 1, k == 7 ? 1 << 13 : total, i -> sets[i]);
+            KmerIndex index = KmerIndex.build(sets.length, k, 1, k == 7 ? 1 << 13 : total, texts(sets, k));
             long[] query = Arrays.stream(pool).map(c -> rnd.nextBoolean() ? c : KmerIndex.reverseComplement(c, k)).toArray();
             KmerIndex.Tally tally = new KmerIndex.Tally(sets.length);
             int[] same = Arrays.stream(sets).mapToInt(s -> shared(query, s, k, false)).toArray();
@@ -325,7 +442,7 @@ final class KmerIndexTest {
                 sets[i] = Arrays.stream(pool).filter(c -> rnd.nextInt(12) == 0).distinct().sorted().toArray();
                 total += sets[i].length;
             }
-            KmerIndex index = KmerIndex.build(sets.length, k, 2, k == 7 ? 1 << 13 : total, i -> sets[i]);
+            KmerIndex index = KmerIndex.build(sets.length, k, 2, k == 7 ? 1 << 13 : total, texts(sets, k));
             KmerIndex.Tally tally = new KmerIndex.Tally(sets.length);
             long[][] now = sets;
             StringBuilder bad = new StringBuilder();
