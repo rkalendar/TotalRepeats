@@ -43,6 +43,8 @@ final class CliTest {
             familyAlignment(tmp);
             familyTable(tmp);
             browserTracks(tmp);
+            microsatellites(tmp);
+            alleles(tmp);
             compressed(tmp);
             languages(tmp);
             landscape(tmp);
@@ -51,6 +53,8 @@ final class CliTest {
             libraryElements(tmp);
             homology(tmp);
             between(tmp);
+            insertions(tmp);
+            jointFile(tmp);
             combinedNames(tmp);
             maskingTimes(tmp);
             combinedCoverage(tmp);
@@ -145,6 +149,8 @@ final class CliTest {
         Files.writeString(dir.resolve("g.fasta_1.families.tsv"), "ClusterID\tRepeat\n", UTF_8);
         Files.writeString(dir.resolve("g.fasta_1.gff3"), "##gff-version 3\n", UTF_8);
         Files.writeString(dir.resolve("g.fasta_1.bed"), "g\t0\t9\n", UTF_8);
+        Files.writeString(dir.resolve("g.fasta.microsat.tsv"), "Seqid\tStart\n", UTF_8);
+        Files.writeString(dir.resolve("report_alleles.tsv"), "ID\tGenome\n", UTF_8);
         // -extunique writes FASTA-shaped records under .report, so an unfiltered
         // rerun would read them straight back in.
         Files.writeString(dir.resolve("g.fasta.report"), ">1-4\nacgt\n", UTF_8);
@@ -152,19 +158,19 @@ final class CliTest {
 
         String log = runMain(dir.toString(), "-maskonly", "-out=" + out);
         TestRunner.ok("previous output is skipped in a normal run",
-                log.contains("Skipped 9 previously generated output file(s)"));
+                log.contains("Skipped 11 previously generated output file(s)"));
         TestRunner.ok("the .report of -extunique is not read back as input",
-                log.contains("Skipped 9"));
+                log.contains("Skipped 11"));
 
         // -readmask consumes .msk, so that one must NOT be skipped
         String log2 = runMain(dir.toString(), "-readmask", "-out=" + out);
         TestRunner.ok("readmask keeps .msk as input",
-                log2.contains("Skipped 8 previously generated output file(s)"));
+                log2.contains("Skipped 10 previously generated output file(s)"));
 
         // -readgff consumes .gff
         String log3 = runMain(dir.toString(), "-readgff", "-out=" + out);
         TestRunner.ok("readgff keeps .gff as input",
-                log3.contains("Skipped 8 previously generated output file(s)"));
+                log3.contains("Skipped 10 previously generated output file(s)"));
 
         // a folder holding nothing but old output is reported, not analysed
         Path onlyOut = Files.createDirectories(tmp.resolve("onlyout"));
@@ -424,6 +430,115 @@ final class CliTest {
             TestRunner.ok("no tracks without the options",
                     walk.noneMatch(f -> f.toString().endsWith(".gff3") || f.toString().endsWith(".bed")));
         }
+    }
+
+    /** -microsat gives one table per input file with the same microsatellites in every mode that annotates. */
+    private static void microsatellites(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("ms_in"));
+        Random r = new Random(12);
+        StringBuilder m = new StringBuilder();
+        for (int i = 1; i <= 5; i++) {
+            m.append(">rec").append(i).append(" of m\n").append(randomDna(r, 150)).append("tc".repeat(9)).append(randomDna(r, 150)).append("gata".repeat(5 + i)).append(diverged(8))
+                    .append("ca".repeat(40)).append(withRepeats(7, 6)).append("aag".repeat(7)).append(randomDna(r, 200)).append('\n');
+        }
+        Files.writeString(dir.resolve("m.fasta"), m, UTF_8);
+        Files.writeString(dir.resolve("n.fasta"), ">rec6\n" + sharing(7, 8, 4) + "ttaggc".repeat(8) + "\n", UTF_8);
+        java.util.Map<String, java.util.List<String>> want = new java.util.TreeMap<>();
+        for (String mode : new String[]{"", "-joint", "-collate", "-combinemask", "-readmask", "-sensitive", "-nossr", "-normal"}) {
+            boolean masks = mode.equals("-combinemask") || mode.equals("-readmask");
+            Path in = masks ? Files.createDirectories(tmp.resolve("ms_masks")) : dir;
+            if (masks) {
+                StringBuilder all = new StringBuilder();
+                for (int i = 1; i <= 5; i++) {
+                    all.append(Files.readString(tmp.resolve("ms_out").resolve("m.fasta_" + i + ".msk"), UTF_8).strip()).append('\n');
+                }
+                Files.writeString(in.resolve("m.msk"), all, UTF_8);
+                Files.copy(tmp.resolve("ms_out").resolve("n.fasta.msk"), in.resolve("n.msk"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            Path out = Files.createDirectories(tmp.resolve("ms_out" + mode));
+            String log = mode.isEmpty() ? runMain(in.toString(), "-microsat", "-out=" + out) : runMain(in.toString(), mode, "-microsat", "-out=" + out);
+            java.util.List<Path> tables;
+            try (var walk = Files.walk(out)) {
+                tables = walk.filter(f -> f.toString().endsWith(".microsat.tsv")).sorted().toList();
+            }
+            TestRunner.eq("one table per input file " + mode, masks ? "m.msk.microsat.tsv n.msk.microsat.tsv" : "m.fasta.microsat.tsv n.fasta.microsat.tsv",
+                    String.join(" ", tables.stream().map(f -> f.getFileName().toString()).toList()));
+            int rows = 0;
+            int named = 0;
+            int wrong = 0;
+            for (Path t : tables) {
+                java.util.List<String> places = new java.util.ArrayList<>();
+                for (String row : Files.readAllLines(t, UTF_8).subList(1, (int) Files.lines(t).count())) {
+                    String[] c = row.split("\t", -1);
+                    places.add(String.join(" ", java.util.Arrays.copyOf(c, 10)));
+                    rows++;
+                    named += c[10].isEmpty() ? 0 : 1;
+                    wrong += near(out, c).equals(c[10].isEmpty() ? "" : c[10] + " " + c[11]) ? 0 : 1;
+                }
+                String file = t.getFileName().toString().substring(0, 1);
+                TestRunner.eq("the same microsatellites in " + file + " " + mode, String.join("\n", want.computeIfAbsent(file, f -> places)), String.join("\n", places));
+            }
+            TestRunner.ok("some lie beside a repeat, some do not " + mode + ": " + named + " of " + rows, named > 5 && rows - named > 3);
+            TestRunner.eq("the blocks are those of the annotation tables " + mode, 0, wrong);
+            TestRunner.ok("the option is known " + mode, !log.contains("unrecognized option") && !log.contains("no effect")
+                    && log.contains("Microsatellites: " + want.get("m").size() + ", "));
+        }
+        TestRunner.ok("they are found", want.get("m").stream().filter(x -> x.contains(" GATA ") || x.contains(" TAGA ") || x.contains(" AGAT ") || x.contains(" ATAG ")).count() == 5
+                && want.get("n").stream().anyMatch(x -> x.contains(" 6 ")));
+
+        String file = dir.resolve("m.fasta").toString();
+        Path one = Files.createDirectories(tmp.resolve("ms_one"));
+        runMain(file, "-joint", "-microsat", "-out=" + one);
+        TestRunner.eq("-joint with one file", String.join("\n", want.get("m")), String.join("\n", firstColumns(one.resolve("m.fasta.microsat.tsv"))));
+        Path few = Files.createDirectories(tmp.resolve("ms_few"));
+        runMain(file, "-microsat=0/0/0/9/0/0", "-out=" + few);
+        TestRunner.eq("other limits", want.get("m").stream().filter(x -> x.split(" ")[4].equals("4") && Integer.parseInt(x.split(" ")[8]) >= 9).count(),
+                firstColumns(few.resolve("m.fasta.microsat.tsv")).size());
+        Path bad = Files.createDirectories(tmp.resolve("ms_bad"));
+        String log = runMain(file, "-microsat=10/6", "-out=" + bad);
+        TestRunner.ok("limits that are none are reported", log.contains("Warning: -microsat=10/6 not recognised"));
+        TestRunner.eq("and the usual ones are taken", String.join("\n", want.get("m")), String.join("\n", firstColumns(bad.resolve("m.fasta.microsat.tsv"))));
+        Path beside = Files.createDirectories(tmp.resolve("ms_beside"));
+        Files.copy(dir.resolve("n.fasta"), beside.resolve("n.fasta"));
+        runMain(beside.toString(), "-collate", "-microsat");
+        TestRunner.ok("without -out the table is beside its input", Files.exists(beside.resolve("n.fasta.microsat.tsv")));
+        Path plain = Files.createDirectories(tmp.resolve("ms_plain"));
+        runMain(file, "-out=" + plain);
+        TestRunner.ok("no table without the option", !Files.exists(plain.resolve("m.fasta.microsat.tsv")));
+        for (String mode : new String[]{"-maskonly", "-homology", "-extract", "-extunique"}) {
+            Path none = Files.createDirectories(tmp.resolve("ms_none" + mode));
+            TestRunner.ok("no annotation, no table " + mode, runMain(dir.toString(), mode, "-microsat", "-out=" + none).contains("-microsat has no effect here"));
+            try (var walk = Files.walk(none)) {
+                TestRunner.ok("none is written " + mode, walk.noneMatch(f -> f.toString().endsWith(".microsat.tsv")));
+            }
+        }
+    }
+
+    private static java.util.List<String> firstColumns(Path table) throws Exception {
+        return Files.readAllLines(table, UTF_8).stream().skip(1).map(x -> String.join(" ", java.util.Arrays.copyOf(x.split("\t", -1), 10))).toList();
+    }
+
+    /** ClusterID and type of the block in the annotation tables of the records that lies over or beside a microsatellite, or nothing. */
+    private static String near(Path out, String[] c) throws Exception {
+        String best = "";
+        int most = -101;
+        java.util.List<Path> tables;
+        try (var walk = Files.walk(out)) {
+            tables = walk.filter(f -> f.toString().endsWith(".gff") && !f.toString().endsWith("report.gff")).toList();
+        }
+        for (Path t : tables) {
+            for (String row : rowsOf(t)) {
+                String[] b = row.split("\t");
+                if (b.length > 6 && b[0].equals(c[0]) && !b[1].equals("STR")) {
+                    int shared = Math.min(Integer.parseInt(c[2]), Integer.parseInt(b[4])) - Math.max(Integer.parseInt(c[1]), Integer.parseInt(b[3])) + 1;
+                    if (shared > most) {
+                        most = shared;
+                        best = b[2] + " " + b[1];
+                    }
+                }
+            }
+        }
+        return best;
     }
 
     /** Every mode gives the same from a compressed file as from the file itself. */
@@ -899,6 +1014,174 @@ final class CliTest {
         TestRunner.ok("an unknown value is reported", runMain(dir.toString(), "-homology=some", "-out=" + all).contains("-homology=some not recognised"));
         TestRunner.ok("with one file as the input it warns", runMain(dir.resolve("b.fa").toString(), "-homology=between", "-maskonly", "-out=" + all)
                 .contains("-homology has no effect here"));
+    }
+
+    /** -microsat in a run of several genomes: the units of every microsatellite in each of them. */
+    private static void alleles(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("al_in"));
+        Random rnd = new Random(53);
+        String[] u = new String[4];
+        for (int i = 0; i < u.length; i++) {
+            u[i] = "g" + randomDna(rnd, 900) + "g";
+        }
+        String e = randomDna(rnd, 400);
+        Files.writeString(dir.resolve("a.fa"), ">a1 x\n" + u[0] + "ac".repeat(9) + u[1] + e + "\n>a2\n" + u[2] + "aaat".repeat(6) + u[3] + e + "\n", UTF_8);
+        Files.writeString(dir.resolve("b.fa"), ">b1\n" + Dna.ComplementDNA(u[2] + "aaat".repeat(8) + u[3] + e) + "\n>b2\n" + u[0] + "ac".repeat(4) + u[1] + e + "\n", UTF_8);
+        Files.writeString(dir.resolve("c.fa"), ">c1\n" + e + randomDna(rnd, 500) + e + u[0] + "ac".repeat(9) + u[1] + "\n", UTF_8);
+        String ac = "a1 903 920 AC 9.0 ", aaat = "a2 903 926 AAAT 6.0 ";
+        for (String mode : new String[]{"-joint", "-collate", "-combinemask"}) {
+            Path in = dir;
+            if (mode.equals("-combinemask")) {
+                in = Files.createDirectories(tmp.resolve("al_masks"));
+                for (String n : new String[]{"a", "b", "c"}) {
+                    StringBuilder all = new StringBuilder();
+                    for (int i : n.equals("c") ? new int[]{0} : new int[]{1, 2}) {
+                        all.append(Files.readString(tmp.resolve("al_out-collate").resolve(n + ".fa" + (i == 0 ? "" : "_" + i + "_") + ".msk"), UTF_8).strip()).append('\n');
+                    }
+                    Files.writeString(in.resolve(n + ".msk"), all, UTF_8);
+                }
+            }
+            for (String group : new String[]{"", "-pangroup=record"}) {
+                Path out = Files.createDirectories(tmp.resolve("al_out" + mode + group));
+                String log = runMain(in.toString(), mode, group, "-microsat", "-out=" + out);
+                String what = mode + " " + group;
+                java.util.List<String> rows = new java.util.ArrayList<>();
+                java.util.List<String> lines = Files.readAllLines(out.resolve("report_alleles.tsv"), UTF_8);
+                for (String line : lines.subList(1, lines.size())) {
+                    String[] c = line.split("\t", -1);
+                    rows.add(String.join(" ", c[2], c[3], c[4], c[7], c[9], c[13], c[14], c[15], c[16]) + " | " + String.join(" ", java.util.Arrays.copyOfRange(c, 17, c.length)));
+                }
+                String place = u[3].length() + e.length() + 1 + "-" + (u[3].length() + e.length() + 32);
+                TestRunner.eq("the units in each genome " + what, group.isEmpty()
+                        ? ac + "3 2 4.0 9.0 | 9.0 4.0 9.0 a1:903-920 b2:903-910 c1:2203-2220\n" + aaat + "2 2 6.0 8.0 | 6.0 8.0 ? a2:903-926 b1:" + place + " -"
+                        : ac + "3 2 4.0 9.0 | 9.0 ? ? 4.0 9.0 a1:903-920 - - b2:903-910 c1:2203-2220\n" + aaat + "2 2 6.0 8.0 | ? 6.0 8.0 ? ? - a2:903-926 b1:" + place + " - -",
+                        String.join("\n", rows));
+                TestRunner.ok("the genomes are those of the pangenome report " + what, lines.getFirst().contains(!group.isEmpty() ? "\ta1\ta2\tb1\tb2\tc1\t"
+                        : in == dir ? "\ta.fa\tb.fa\tc.fa\t" : "\ta.msk\tb.msk\tc.msk\t"));
+                TestRunner.ok("the console counts them " + what, log.contains("a place in two genomes or more: 2, in all " + (group.isEmpty() ? "3: 1" : "5: 0") + "; the length differs in 2 (100.0%)"));
+                TestRunner.ok("the table of every file is there, too " + what, Files.exists(out.resolve(in == dir ? "b.fa.microsat.tsv" : "b.msk.microsat.tsv")));
+            }
+        }
+        Path plain = Files.createDirectories(tmp.resolve("al_plain"));
+        runMain(dir.toString(), "-joint", "-out=" + plain);
+        TestRunner.ok("no table without the option", Files.exists(plain.resolve("report.gff")) && !Files.exists(plain.resolve("report_alleles.tsv")));
+        Path apart = Files.createDirectories(tmp.resolve("al_apart"));
+        runMain(dir.toString(), "-microsat", "-out=" + apart);
+        TestRunner.ok("none if every record is searched on its own", Files.exists(apart.resolve("a.fa.microsat.tsv")) && !Files.exists(apart.resolve("report_alleles.tsv")));
+
+        Path two = Files.createDirectories(tmp.resolve("al_file"));
+        Files.writeString(two.resolve("ab.fa"), Files.readString(dir.resolve("a.fa"), UTF_8) + Files.readString(dir.resolve("b.fa"), UTF_8), UTF_8);
+        String file = two.resolve("ab.fa").toString();
+        TestRunner.ok("a file is one genome", !runMain(file, "-joint", "-microsat").contains("Comparing the microsatellites") && !Files.exists(two.resolve("ab.fa_report_alleles.tsv")));
+        runMain(file, "-joint", "-pangroup=record", "-microsat");
+        TestRunner.eq("or its records are the genomes", 3, Files.readAllLines(two.resolve("ab.fa_report_alleles.tsv"), UTF_8).size());
+        Path alone = Files.createDirectories(tmp.resolve("al_one"));
+        Files.copy(dir.resolve("c.fa"), alone.resolve("c.fa"));
+        TestRunner.ok("one sequence has nothing to be compared with", !runMain(alone.toString(), "-joint", "-microsat").contains("Comparing the microsatellites"));
+    }
+
+    /** -insertions: an element that one of two genomes has at a place, from the files to the table. */
+    private static void insertions(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("ins_in"));
+        Random rnd = new Random(43);
+        String[] u = {randomDna(rnd, 1500) + "c", "c" + randomDna(rnd, 1500) + "c", "c" + randomDna(rnd, 1500)};
+        String e = "a" + randomDna(rnd, 500) + "a";
+        // both genomes have one copy of e, a has another one after gattc
+        Files.writeString(dir.resolve("a.fa"), ">a1 x\n" + u[0] + "gattc" + e + "gattc" + u[1] + e + u[2] + "\n", UTF_8);
+        Files.writeString(dir.resolve("b.fa"), ">b1\n" + randomDna(rnd, 700) + "\n>b2\n" + Dna.ComplementDNA(u[0] + "gattc" + u[1] + e + u[2]) + "\n", UTF_8);
+        int first = u[0].length() + 5, place = u[1].length() + e.length() + u[2].length();
+        for (String mode : new String[]{"-joint", "-collate"}) {
+            for (String group : new String[]{"", "-pangroup=record"}) {
+                Path out = Files.createDirectories(tmp.resolve("ins_out" + mode + group));
+                String log = runMain(dir.toString(), mode, group, "-insertions", "-out=" + out);
+                java.util.List<String> lines = Files.readAllLines(out.resolve("report_insertions.tsv"), UTF_8);
+                String what = mode + " " + group;
+                TestRunner.eq("one insertion " + what, 2, lines.size());
+                String[] c = lines.get(1).split("\t", -1);
+                TestRunner.eq("where it is " + what, "a1 " + (first + 1) + " " + (first + 507) + " 507", String.join(" ", c[2], c[3], c[4], c[5]));
+                TestRunner.eq("its duplicated target " + what, "exact 5 GATTC", String.join(" ", c[11], c[12], c[13]));
+                TestRunner.ok("the genomes are those of the pangenome report " + what, lines.getFirst().contains(group.isEmpty() ? "\ta.fa\tb.fa\t" : "\ta1\tb1\tb2\t"));
+                TestRunner.eq("its place in the other genome " + what, "b2:" + place, c[c.length - 1]);
+                TestRunner.ok("the console counts it " + what, log.contains("Repeats that at least one genome lacks: 1 (507 bp, 1 families)") && !log.contains("Warning"));
+            }
+            Path plain = Files.createDirectories(tmp.resolve("ins_plain" + mode));
+            runMain(dir.toString(), mode, "-out=" + plain);
+            TestRunner.ok("no table without the option " + mode, Files.exists(plain.resolve("report.gff")) && !Files.exists(plain.resolve("report_insertions.tsv")));
+        }
+        Files.copy(tmp.resolve("ins_out-joint").resolve("report_insertions.tsv"), dir.resolve("report_insertions.tsv"));
+        TestRunner.ok("the table is not read as a sequence", runMain(dir.toString(), "-homology", "-insertions", "-out=" + tmp.resolve("ins_out-joint"))
+                .contains("Skipped 1 previously generated"));
+        Path single = Files.createDirectories(tmp.resolve("ins_one"));
+        Files.copy(dir.resolve("a.fa"), single.resolve("a.fa"));
+        TestRunner.ok("one sequence has nothing to be compared with", runMain(single.toString(), "-joint", "-insertions", "-out=" + single)
+                .contains("-insertions has nothing to compare") && !Files.exists(single.resolve("report_insertions.tsv")));
+        for (String mode : new String[]{"-homology", "-joint -maskonly", "-vector", "-extract"}) {
+            java.util.List<String> args = new java.util.ArrayList<>(java.util.List.of(dir.toString(), "-insertions", "-out=" + Files.createDirectories(tmp.resolve("ins_none"))));
+            args.addAll(java.util.List.of(mode.split(" ")));
+            TestRunner.ok("-insertions warns with " + mode, runMain(args.toArray(String[]::new)).contains("-insertions has no effect here"));
+        }
+    }
+
+    /** -joint on one file: its records are searched together, and written as in the run of a folder that holds the file. */
+    private static void jointFile(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("jf_in"));
+        Random rnd = new Random(47);
+        String e = randomDna(rnd, 800), f = randomDna(rnd, 600);
+        // e has one copy in each of two records, f two copies in the third; two records are too short for a repeat
+        Files.writeString(dir.resolve("a.fa"), ">r1 first\n" + randomDna(rnd, 1200) + e + randomDna(rnd, 900) + "\n>tiny\nacgt\n>r2\n"
+                + randomDna(rnd, 700) + Dna.ComplementDNA(e) + randomDna(rnd, 1100) + "\n>none\n\n>r3\n"
+                + randomDna(rnd, 500) + f + randomDna(rnd, 400) + f + randomDna(rnd, 300) + "\n", UTF_8);
+        String file = dir.resolve("a.fa").toString();
+        Path each = Files.createDirectories(tmp.resolve("jf_each")), joint = Files.createDirectories(tmp.resolve("jf_joint"));
+        TestRunner.ok("without -joint every record is searched on its own", !runMain(file, "-out=" + each).contains("Warning")
+                && lowerCase(each.resolve("a.fa_1.msk")) == 0 && !Files.exists(each.resolve("a.fa_report.gff")));
+        String log = runMain(file, "-joint", "-out=" + joint);
+        TestRunner.ok("-joint takes one file", lastStatus == 0 && !log.contains("Warning"));
+        TestRunner.eq("the copy in the first record is found", 800L, near(lowerCase(joint.resolve("a.fa_1_.msk")), 800));
+        TestRunner.eq("and that in another", 800L, near(lowerCase(joint.resolve("a.fa_3_.msk")), 800));
+        TestRunner.eq("and both copies in one record", 1200L, near(lowerCase(joint.resolve("a.fa_5_.msk")), 1200));
+        java.util.List<String[]> rows = Files.readAllLines(joint.resolve("a.fa_report.gff"), UTF_8).stream()
+                .map(l -> l.split("\t")).filter(c -> c.length > 6 && c[1].startsWith("CRP")).toList();
+        TestRunner.eq("four copies in the table of all records", "r1 r2 r3 r3", String.join(" ", rows.stream().map(c -> c[0]).sorted().toList()));
+        String[] one = rows.stream().filter(c -> c[0].equals("r1")).findFirst().orElseThrow(), two = rows.stream().filter(c -> c[0].equals("r2")).findFirst().orElseThrow();
+        TestRunner.ok("the copies of both records are one family, on different strands", one[2].equals(two[2]) && !one[6].equals(two[6]));
+
+        for (String more : new String[]{"", "-maskonly", "-insertions", "-pangroup=record", "-sensitive", "-gff3", "-normal"}) {
+            Path a = Files.createDirectories(tmp.resolve("jf_a" + more.replace('=', '_'))), b = Files.createDirectories(tmp.resolve("jf_b" + more.replace('=', '_')));
+            String said = runMain(file, "-joint", more, "-out=" + a);
+            runMain(dir.toString(), "-joint", more, "-out=" + b);
+            java.util.Map<String, String> folder = new java.util.TreeMap<>();
+            outputs(b, dir).forEach((n, s) -> folder.put(n.startsWith("report") ? "a.fa_" + n : n, s.replace("report_pangenome", "a.fa_report_pangenome")));
+            java.util.Map<String, String> own = outputs(a, dir);
+            boolean records = more.equals("-pangroup=record");
+            TestRunner.eq("-joint " + more + ": a pangenome report only of records", records ? 6 : 0, own.keySet().stream().filter(n -> n.contains("_pangenome")).count());
+            TestRunner.ok("-joint " + more + " tells how to get it", (records || more.equals("-maskonly")) != said.contains("-pangroup=record compares its records"));
+            folder.keySet().removeIf(n -> !records && n.contains("_pangenome"));
+            TestRunner.ok("-joint " + more + " writes files and does not warn", own.containsKey("a.fa_5_.msk") && !said.contains("Warning"));
+            TestRunner.eq("-joint " + more + " of a file and of its folder", "", difference(own, folder));
+            TestRunner.ok("-joint " + more + ": the table of insertions only with its option", more.equals("-insertions") == own.containsKey("a.fa_report_insertions.tsv"));
+        }
+
+        // several files may have one output folder
+        Files.copy(dir.resolve("a.fa"), tmp.resolve("jf_b.fa"));
+        runMain(tmp.resolve("jf_b.fa").toString(), "-joint", "-out=" + joint);
+        TestRunner.ok("the reports are named after the file", Files.exists(joint.resolve("a.fa_report.gff")) && Files.exists(joint.resolve("jf_b.fa_report.gff"))
+                && !Files.exists(joint.resolve("report.gff")));
+        runMain(file, "-joint");
+        TestRunner.ok("without -out= they are beside it", Files.exists(dir.resolve("a.fa_report.gff")) && Files.exists(dir.resolve("a.fa_1_.gff")));
+        TestRunner.ok("and are not read as sequences", runMain(dir.toString(), "-homology", "-out=" + tmp.resolve("jf_each")).contains("Target file: " + file)
+                && lastStatus == 0 && !Files.exists(each.resolve("a.fa_1_.msk.msk")));
+
+        // where there is nothing to join, the run is an ordinary one
+        Path single = tmp.resolve("jf_one.fa"), ones = Files.createDirectories(tmp.resolve("jf_ones"));
+        Files.writeString(single, ">x\n" + e + randomDna(rnd, 300) + e + "\n", UTF_8);
+        String said = runMain(single.toString(), "-joint", "-insertions", "-out=" + ones);
+        TestRunner.ok("a file of one sequence", said.contains("-joint and -insertions have no effect here: the file holds one sequence")
+                && said.split("Warning").length == 2 && Files.exists(ones.resolve("jf_one.fa_1.gff")) && !Files.exists(ones.resolve("jf_one.fa_report.gff")));
+        for (String mode : new String[]{"-readmask", "-extunique", "-extract"}) {
+            String l = runMain(joint.resolve("a.fa_1_.msk").toString(), "-joint", mode, "-out=" + ones);
+            TestRunner.ok("-joint " + mode + " warns", l.contains("-joint has no effect here: this mode does not mask sequences") && l.split("Warning").length == 2 && lastStatus == 0);
+        }
     }
 
     /** {@code want} when {@code got} is no more than 20 bases off: blocks may end a few chance matches later. */

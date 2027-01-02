@@ -158,6 +158,7 @@ public final class TestRunner {
         guard("LongCountSet", LongCountSetTest::run);
         guard("RepeatedKmers", RepeatedKmersTest::run);
         guard("MaskResult", MaskResultTest::run);
+        guard("RecordBlocks", RecordBlocksTest::run);
         guard("MaskWriter", MaskWriterTest::run);
         guard("MaskingSequence", MaskingSequenceTest::run);
         guard("MaskingPairwiseAlignmentSequence", MaskingPairwiseAlignmentSequenceTest::run);
@@ -172,6 +173,9 @@ public final class TestRunner {
         guard("TandemUnit", TandemUnitTest::run);
         guard("FamilyTable", FamilyTableTest::run);
         guard("BrowserTracks", BrowserTracksTest::run);
+        guard("Microsatellites", MicrosatellitesTest::run);
+        guard("MicrosatelliteAlleles", MicrosatelliteAllelesTest::run);
+        guard("RepeatInsertions", RepeatInsertionsTest::run);
         guard("RepeatDivergence", RepeatDivergenceTest::run);
         guard("FamilySearch", FamilySearchTest::run);
         guard("UngappedExtensions", UngappedExtensionsTest::run);
