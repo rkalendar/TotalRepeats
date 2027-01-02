@@ -295,7 +295,7 @@ public final class PangenomeAnalysis {
     }
 
     /** Appends an index to any name that occurs more than once, so columns stay distinguishable. */
-    private static String[] uniqueNames(String[] in) {
+    static String[] uniqueNames(String[] in) {
         String[] out = new String[in.length];
         Map<String, Integer> seen = new HashMap<>();
         for (String s : in) {

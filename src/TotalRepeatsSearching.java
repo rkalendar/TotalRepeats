@@ -50,6 +50,11 @@ public final class TotalRepeatsSearching {
         this.panGenomeNames = genomeNames;
     }
 
+    /** Whether a combined run lists the repeats that a genome lacks where another has them. */
+    public void SetInsertions(boolean i) {
+        insertions = i;
+    }
+
     public void SetFileName(String a) {
         filePath = a;
     }
@@ -119,6 +124,16 @@ public final class TotalRepeatsSearching {
         writeBed = bed;
     }
 
+    /** The search for the table of microsatellites; null = no table. */
+    public void SetMicrosatellites(Microsatellites search) {
+        microsatellites = search;
+    }
+
+    /** The path of the input file of every record in the output folder, for the combined modes. */
+    public void SetInputFiles(String[] paths) {
+        inputFiles = paths;
+    }
+
     /** Copies aligned per family for the -landscape output: -1 = none, 0 = every copy. */
     public void SetLandscape(int i) {
         landscapeCopies = i;
@@ -164,47 +179,15 @@ public final class TotalRepeatsSearching {
         return g;
     }
 
-    /**
-     * Concatenates two long block arrays.
-     */
-    private long[] concatLong(long[] a, long[] b) {
-        long[] r = new long[a.length + b.length];
-        System.arraycopy(a, 0, r, 0, a.length);
-        System.arraycopy(b, 0, r, a.length, b.length);
-        return r;
-    }
-
-    /**
-     * Long-coordinate variant: extracts the blocks of
-     * a GLOBAL long array that fall inside one sequence's range [seqStart,
-     * seqEnd) and remaps them to that sequence's LOCAL int coordinates. A
-     * single sequence is always < 2.1 Gb, so the local start/length fit in an
-     * int. Negative lengths (reverse strand) are kept.
-     */
-    private int[] sliceBlocksLocalLong(long[] blocks, long seqStart, long seqEnd) {
-        long seqLen = seqEnd - seqStart;
-        ArrayList<Integer> out = new ArrayList<>();
-        for (int j = 0; j + 1 < blocks.length; j += 2) {
-            long start = blocks[j];
-            long len = blocks[j + 1];
-            long absLen = Math.abs(len);
-            if (start >= seqStart && start < seqEnd) {
-                long localStart = start - seqStart;
-                long localLen = absLen;
-                if (localStart + localLen > seqLen) {
-                    localLen = seqLen - localStart;   // clip to the sequence end
-                }
-                if (localLen > 0) {
-                    out.add((int) localStart);
-                    out.add(len < 0 ? -(int) localLen : (int) localLen);
-                }
-            }
+    /** All of them one after another; joined at once, as an assembly may have many thousand records. */
+    private static long[] concat(List<long[]> blocks) {
+        final long[] all = new long[blocks.stream().mapToInt(b -> b.length).sum()];
+        int n = 0;
+        for (long[] b : blocks) {
+            System.arraycopy(b, 0, all, n, b.length);
+            n += b.length;
         }
-        int[] res = new int[out.size()];
-        for (int t = 0; t < res.length; t++) {
-            res[t] = out.get(t);
-        }
-        return res;
+        return all;
     }
 
     /**
@@ -248,8 +231,7 @@ public final class TotalRepeatsSearching {
         // a String. seqslen[i] is the cumulative global end of sequence i; u2/ssr2 are
         // the masked-repeat / STR blocks remapped to global coordinates.
         long[] seqslen = new long[nseq];
-        long[] u2 = new long[0];
-        long[] ssr2 = new long[0];
+        final List<long[]> repeats = new ArrayList<>(), tandem = new ArrayList<>();
 
         // Per-sequence statistics, remembered for the individual report headers
         // (the per-file output is built afterwards as a slice of the combined run).
@@ -295,7 +277,7 @@ public final class TotalRepeatsSearching {
 
             // Append this sequence's STR blocks to the combined run in GLOBAL long
             // coordinates (shift local starts by sz). The local ssr stays untouched.
-            ssr2 = concatLong(ssr2, shiftToGlobal(ssr, sz));
+            tandem.add(shiftToGlobal(ssr, sz));
 
             ssrglobal = resultOf(strs).GetTotalRepeats();
             repBpAll += (long) repeatslen;
@@ -326,7 +308,7 @@ public final class TotalRepeatsSearching {
             }
 
             // Append this sequence's masked-repeat blocks to the combined run (global).
-            u2 = concatLong(u2, shiftToGlobal(u, sz));
+            repeats.add(shiftToGlobal(u, sz));
             sz = sz + l;            // long accumulation (no int overflow at >2.1 Gb)
             seqslen[i] = sz;
         }
@@ -343,6 +325,8 @@ public final class TotalRepeatsSearching {
         SeqStore store = new SeqStore(seqs);
         long l = store.length();
 
+        final long[] u2 = concat(repeats), ssr2 = concat(tandem);
+
         // Combined cluster table in GLOBAL long coordinates. Index 0 is the STR row
         // (matching the old bb[0]); ClusteringMaskingCombined then appends UCRP + the
         // families (so the row/colour/ClusterID layout is identical to before).
@@ -355,19 +339,18 @@ public final class TotalRepeatsSearching {
             ArrayList<long[]> found = searchFamilies(store, bbL, fst);
             printCombinedHeader(repBpAll + foundBp, ssrBpAll, gapBpAll, l);
             seq = seqs;
-            long start = 0;
+            final RecordBlocks old = new RecordBlocks(bbL, seqslen), now = new RecordBlocks(found, seqslen), strs = new RecordBlocks(ssr2, seqslen);
             for (int i = 0; i < nseq; i++) {
-                int[] before = blocksOf(localRows(bbL, start, seqslen[i]));
-                int[] after = blocksOf(localRows(found, start, seqslen[i]));
+                int[] before = blocksOf(old.of(i));
+                int[] after = blocksOf(now.of(i));
                 repStat[i] += percent(lengthOf(after) - lengthOf(before), seqs[i].length() - gapLenStat[i]);
                 if (source == CombineSource.SEQUENCES) {
                     double all = repeatslen;
                     repeatslen = repStat[i];            // of this file, for the header of its mask
                     filePath = filesPath[i];
-                    files.add(0, masks().ownMask(i, after, sliceBlocksLocalLong(ssr2, start, seqslen[i]), COVERED));
+                    files.add(0, masks().ownMask(i, after, strs.firstOf(i), COVERED));
                     repeatslen = all;
                 }
-                start = seqslen[i];
             }
             bbL = found;
         }
@@ -382,6 +365,8 @@ public final class TotalRepeatsSearching {
             SavingFamiliesLong(ReportFilePath, bbL, store, sname, fst);
             SavingSVGLong(ReportFilePath, k, l, iwidth, iheight, seqslen, bbL);
             SavingPangenomeCombined(ReportFilePath, seqslen, bbL, l);   // pangenome: core / accessory / unique families
+            SavingInsertions(ReportFilePath, store, bbL, fst);
+            SavingAlleles(ReportFilePath, store, seqslen, bbL, fst);
 
             // --- Individual (per-file) reports and pictures ---
             // Built as exact slices of the COMBINED clustering so that each sequence's
@@ -392,12 +377,11 @@ public final class TotalRepeatsSearching {
             // which lets the unchanged int-based savers be reused as-is. refclust stays
             // the combined one (ordering is preserved).
             seq = seqs;                          // individual sequences (for SeqShow)
-            long start = 0;
+            final RecordBlocks local = new RecordBlocks(bbL, seqslen);
             for (int i = 0; i < nseq; i++) {
-                long end = seqslen[i];
                 int li = seqs[i].length();
 
-                bb = localRows(bbL, start, end);         // same order and count as in the combined run
+                bb = local.of(i);                        // same order and count as in the combined run
 
                 // restore this sequence's own statistics for the report header
                 repeatslen = repStat[i];
@@ -409,8 +393,6 @@ public final class TotalRepeatsSearching {
                 filePath = filesPath[i];
                 SavingGFF(filesPath[i], i, li, new int[0]);
                 SavingFigures(filesPath[i], k, i, li, new int[0]);
-
-                start = end;
             }
         }
     }
@@ -512,14 +494,13 @@ public final class TotalRepeatsSearching {
         long repBpAll = ms.repeatLength();   // combined totals (used for the summary line)
         long gapBpAll = ms.gapsLength();
 
-        long start = 0;
+        final RecordBlocks local = new RecordBlocks(u2, seqslen);
         for (int i = 0; i < nseq; i++) {
-            long end = seqslen[i];
             int l = seq[i].length();
 
             // per-sequence masked-repeat blocks, remapped to LOCAL int coordinates.
             // Identical to the old rs.get(i), since maskCombined emits the same blocks.
-            int[] u = sliceBlocksLocalLong(u2, start, end);
+            int[] u = local.firstOf(i);
 
             statistics(seq[i], u, ssr[i]);
             System.out.println(sname[i]);
@@ -531,8 +512,6 @@ public final class TotalRepeatsSearching {
             // filesPath[i] already names this record, so no record number is appended
             filePath = filesPath[i];
             files.add(0, between ? masks().ownMask(i, u, besideBlocks(ssr[i], u, gap), covered) : masks().ownMask(i, u, ssr[i], COVERED));
-
-            start = end;
         }
 
         // Combined summary over all sequences.
@@ -588,7 +567,7 @@ public final class TotalRepeatsSearching {
         startTime = System.nanoTime();
 
         long[] seqslen = new long[nseq];
-        long[] ssr2 = new long[0];          // STR blocks, GLOBAL long coords
+        final List<long[]> tandem = new ArrayList<>();      // STR blocks, GLOBAL long coords
         String[] seqs = seq;                // keep individual sequences for per-file output
 
         // ── 1) STR detection per sequence (intra-sequence; same as RunCombine) ──
@@ -604,12 +583,13 @@ public final class TotalRepeatsSearching {
             LowComplexitySequence2 m1 = new LowComplexitySequence2();
             m1.FindAllSSRs(seqs[i], telomers, SSRdetection);
             ssr[i] = m1.IntBlocks();
-            ssr2 = concatLong(ssr2, shiftToGlobal(ssr[i], sz));
+            tandem.add(shiftToGlobal(ssr[i], sz));
             ssrBpAll += m1.GetTotalRepeats();
 
             sz += l;
             seqslen[i] = sz;
         }
+        final long[] ssr2 = concat(tandem);
 
         // ── 2) ONE global repeat masking over ALL sequences ──
         // Shared k-mer map across every sequence -> cross-sequence repeats detected;
@@ -632,11 +612,9 @@ public final class TotalRepeatsSearching {
         }
 
         if (MaskOnly) {
-            long start = 0;
+            final RecordBlocks repeats = new RecordBlocks(u2, seqslen);
             for (int i = 0; i < nseq; i++) {
-                recordStatistics(i, seqs[i], sliceBlocksLocalLong(u2, start, seqslen[i]),
-                        sliceBlocksLocalLong(ssr2, start, seqslen[i]));
-                start = seqslen[i];
+                recordStatistics(i, seqs[i], repeats.firstOf(i), ssr[i]);
             }
             return;
         }
@@ -665,6 +643,8 @@ public final class TotalRepeatsSearching {
             SavingFamiliesLong(ReportFilePath, bbL, store, sname, fst);
             SavingSVGLong(ReportFilePath, k, l, iwidth, iheight, seqslen, bbL);
             SavingPangenomeCombined(ReportFilePath, seqslen, bbL, l);
+            SavingInsertions(ReportFilePath, store, bbL, fst);
+            SavingAlleles(ReportFilePath, store, seqslen, bbL, fst);
             savePerFileReports(k, seqs, seqslen, ssr2, u2, bbL);
         }
     }
@@ -691,22 +671,11 @@ public final class TotalRepeatsSearching {
 
     /** The masks of all files of a {@code -joint} run, from its GLOBAL blocks. */
     private void saveMasks(long[] seqslen, long[] u2, long[] ssr2) throws IOException {
-        long start = 0;
+        final RecordBlocks repeats = new RecordBlocks(u2, seqslen), strs = new RecordBlocks(ssr2, seqslen);
         for (int i = 0; i < nseq; i++) {
-            long end = seqslen[i];
             filePath = filesPath[i];            // and stays so: the pangenome report falls back to it when it has no name of its own
-            files.add(0, masks().ownMask(i, sliceBlocksLocalLong(u2, start, end), sliceBlocksLocalLong(ssr2, start, end)));
-            start = end;
+            files.add(0, masks().ownMask(i, repeats.firstOf(i), strs.firstOf(i)));
         }
-    }
-
-    /** The rows of the combined clustering restricted to one sequence, in its LOCAL coordinates. */
-    private ArrayList<int[]> localRows(ArrayList<long[]> rows, long start, long end) {
-        ArrayList<int[]> local = new ArrayList<>(rows.size());
-        for (long[] row : rows) {
-            local.add(sliceBlocksLocalLong(row, start, end));
-        }
-        return local;
     }
 
     /**
@@ -718,22 +687,16 @@ public final class TotalRepeatsSearching {
     private void savePerFileReports(int k, String[] seqs, long[] seqslen,
             long[] ssr2, long[] u2, ArrayList<long[]> bbL) throws IOException {
         seq = seqs;
-        long start = 0;
+        final RecordBlocks local = new RecordBlocks(bbL, seqslen), repeats = new RecordBlocks(u2, seqslen), strs = new RecordBlocks(ssr2, seqslen);
         for (int i = 0; i < nseq; i++) {
-            long end = seqslen[i];
             int li = seqs[i].length();
+            recordStatistics(i, seqs[i], repeats.firstOf(i), strs.firstOf(i));
 
-            int[] ssrLocal = sliceBlocksLocalLong(ssr2, start, end);
-            int[] uLocal = sliceBlocksLocalLong(u2, start, end);
-            recordStatistics(i, seqs[i], uLocal, ssrLocal);
-
-            bb = localRows(bbL, start, end);
+            bb = local.of(i);
 
             filePath = filesPath[i];
             SavingGFF(filesPath[i], i, li, new int[0]);
             SavingFigures(filesPath[i], k, i, li, new int[0]);
-
-            start = end;
         }
     }
 
@@ -1071,7 +1034,14 @@ public final class TotalRepeatsSearching {
             final String[] names = sname;
             fonts = CompletableFuture.runAsync(() -> RepeatFigure.makeReady(names));
         }
-        withQueue(work);
+        if (microsatellites == null) {
+            withQueue(work);
+            return;
+        }
+        try (MicrosatelliteTable table = new MicrosatelliteTable(microsatellites)) {
+            microsatelliteTable = table;
+            withQueue(work);
+        }
     }
 
     /** Runs {@code work}, whose files are written meanwhile, and waits for the last of them. */
@@ -1118,6 +1088,9 @@ public final class TotalRepeatsSearching {
 
     private void SavingGFF(String reportfile, int n, int l, int[] h) throws IOException {
         files.add(0, annotations().table(reportfile, n, l, h));         // line by line: one thread and no memory, too
+        if (microsatelliteTable != null) {
+            microsatelliteTable.add(inputFiles == null ? filePath : inputFiles[n], sname[n], seq[n], bb, refclust, refsname);
+        }
         if (writeGff3 || writeBed) {
             String base = reportfile.isEmpty() ? filePath + "_" + (n + 1) : reportfile;
             BrowserTracks tracks = new BrowserTracks(sname[n], l, bb, refclust, refsname);
@@ -1172,7 +1145,7 @@ public final class TotalRepeatsSearching {
     /** The same for record {@code i} of a single-file run, whose clusters and coverage it replaces. */
     private void SearchingFamilies(int i, int l, boolean fst) {
         ArrayList<long[]> found = searchFamilies(new SeqStore(new String[]{seq[i]}), longRows(), fst);
-        bb = localRows(found, 0, l);
+        bb = new RecordBlocks(found, new long[]{l}).of(0);
         repeatslen += percent(foundBp, l - gapslen);
         System.out.println("Sequence coverage by repeats=" + String.format(Locale.ROOT, "%.2f", repeatslen) + "%\n");
     }
@@ -1253,6 +1226,47 @@ public final class TotalRepeatsSearching {
         pa.write(base);
     }
 
+    /** The -insertions output of a combined run; genomes are those of the pangenome report. */
+    private void SavingInsertions(String base, SeqStore store, ArrayList<long[]> rows, boolean fst) throws IOException {
+        if (!insertions || rows == null) {
+            return;
+        }
+        if (nseq < 2) {
+            System.out.println("\n-insertions has nothing to compare: the folder holds one sequence");
+            return;
+        }
+        System.out.println("\nComparing the places of the repeats in the genomes...");
+        final long t0 = System.nanoTime();
+        new RepeatInsertions(store, sname, recordGenomes(), genomeNames(), refclust, refsname, minlenseq, fst).write(base, rows);
+        System.out.println("Comparison time taken: " + (System.nanoTime() - t0) / 1_000_000_000 + " seconds\n");
+    }
+
+    /** Whether the genomes of a combined run are its files; otherwise they are the records. */
+    private boolean isGrouped() {
+        return panRecordGenome != null && panGenomeNames != null && panGenomeNames.length >= 2;
+    }
+
+    private int[] recordGenomes() {
+        return isGrouped() ? panRecordGenome : IntStream.range(0, nseq).toArray();
+    }
+
+    private String[] genomeNames() {
+        return PangenomeAnalysis.uniqueNames(isGrouped() ? panGenomeNames : sname);
+    }
+
+    /** What -microsat adds to a combined run of several genomes: the units of every microsatellite in each of them. */
+    private void SavingAlleles(String base, SeqStore store, long[] seqslen, ArrayList<long[]> rows, boolean fst) throws IOException {
+        if (microsatellites == null || !pangenome || rows == null || nseq < 2) {
+            return;
+        }
+        System.out.println("\nComparing the microsatellites of the genomes...");
+        final long t0 = System.nanoTime();
+        final RecordBlocks blocks = new RecordBlocks(rows, seqslen);
+        new MicrosatelliteAlleles(store, sname, recordGenomes(), genomeNames(), microsatellites, fst)
+                .write(base, blocks::of, refclust, refsname);
+        System.out.println("Comparison time taken: " + (System.nanoTime() - t0) / 1_000_000_000 + " seconds\n");
+    }
+
     /** The PNG and the SVG figure of one record. That of a long one in PNG takes all threads, but for the one that writes the SVG. */
     private void SavingFigures(String reportfile, int k, int n, int len, int[] seqslen) throws IOException {
         if (fonts == null) {                       // a run that learns the names from its input
@@ -1301,6 +1315,9 @@ public final class TotalRepeatsSearching {
     private long foundBp;               // bases that step added
     private boolean writeGff3;          // -gff3
     private boolean writeBed;           // -bed
+    private Microsatellites microsatellites;            // -microsat; null = off
+    private MicrosatelliteTable microsatelliteTable;    // the one being written
+    private String[] inputFiles;        // one per record, in the output folder; null = all records are of filePath
     private int msaCopies = -1;         // -msa: copies aligned per family; -1 = off, 0 = all
     private int landscapeCopies = -1;   // -landscape: copies aligned per family; -1 = off, 0 = all
     private int clusterMode = SequencesClustering.MODE_PROFILE;   // the default; see SequencesClustering
@@ -1314,6 +1331,7 @@ public final class TotalRepeatsSearching {
     private String[] refsname;
     private ArrayList<int[]> bb;
     private boolean pangenome = true;   // generate pangenome (core/accessory/unique) report in combined runs
+    private boolean insertions;         // -insertions
     private int[] panRecordGenome;      // record -> genome (input file) index for the pangenome report; null = each record is a genome
     private String[] panGenomeNames;    // one name per genome when panRecordGenome is set
 }

@@ -9,29 +9,31 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 public class TotalRepeats {
 
     /** Release identifier, printed by -version, in the help header, at the start of
      *  every run and in the header of every annotation table, so that any output
      *  file can be traced to the build that produced it. */
-    public static final String VERSION = "4.11.5";
+    public static final String VERSION = "4.12.0";
 
     /** Boolean mode flags, canonical form: leading dashes stripped, lowercased. */
     private static final Set<String> KNOWN_FLAGS = Set.of(
             "amask", "nossr", "normal", "vector", "contain", "extunique",
             "maskonly", "readgff", "readmask", "maskscomp", "extract", "collate",
-            "joint", "combinemask", "homology", "seqshow", "msa", "gff3", "bed", "landscape", "sensitive", "split");
+            "joint", "combinemask", "homology", "seqshow", "msa", "gff3", "bed", "landscape", "sensitive", "split", "insertions", "microsat");
 
     /** key=value option keys, canonical form: leading dashes stripped, lowercased. */
     private static final Set<String> KNOWN_KEYS = Set.of(
-            "out", "lib", "ref", "kmer", "sln", "gap", "imgx", "flanks", "flangs", "image", "pangroup", "msa", "landscape", "homology");
+            "out", "lib", "ref", "kmer", "sln", "gap", "imgx", "flanks", "flangs", "image", "pangroup", "msa", "landscape", "homology", "microsat");
 
     /** Set by {@link #error}; decides the exit status. */
     private static boolean failed;
@@ -219,7 +221,12 @@ public class TotalRepeats {
                     default -> System.err.println("Warning: -homology=" + v + " not recognised (use all or between); using all");
                 }
             }
-            if (combine > 0 && new File(infile).isFile()) {
+            // A single file is searched with -joint when it is to be masked; the other modes compare files.
+            final boolean single = new File(infile).isFile();
+            if (single && combine == 2 && (readmask || extupmask || readgff || extract || maskfiles)) {
+                System.err.println("Warning: -joint has no effect here: this mode does not mask sequences");
+                combine = 0;
+            } else if (single && combine > 0 && combine != 2) {
                 String mode = new String[]{"-collate", "-joint", "-combinemask", "-homology"}[combine - 1];
                 System.err.println("Warning: " + mode + " has no effect here: it compares the files of a folder, and the input is a single file");
                 combine = 0;
@@ -265,6 +272,28 @@ public class TotalRepeats {
             final boolean bed = flagSet.contains("bed");
             if ((gff3 || bed) && (maskonly || extupmask || readgff || extract || maskfiles || combine == 4)) {
                 System.err.println("Warning: -gff3 and -bed have no effect here: this mode writes no annotation table");
+            }
+            // -microsat / -microsat=10/6/5/5/5/5: the table of microsatellites.
+            Microsatellites microsats = null;
+            if (opts.containsKey("microsat") || flagSet.contains("microsat")) {
+                int[] units = Microsatellites.MIN_UNITS;
+                if (opts.containsKey("microsat")) {
+                    units = Microsatellites.minUnits(opts.get("microsat"));
+                    if (units == null) {
+                        System.err.println("Warning: -microsat=" + opts.get("microsat") + " not recognised (six numbers, such as 10/6/5/5/5/5:"
+                                + " the fewest units of 1 to 6 bp, at least 6/3/3/3/3/3, or 0 to leave one out); using 10/6/5/5/5/5");
+                        units = Microsatellites.MIN_UNITS;
+                    }
+                }
+                microsats = new Microsatellites(units);
+                if (maskonly || extupmask || readgff || extract || maskfiles || combine == 4) {
+                    System.err.println("Warning: -microsat has no effect here: this mode writes no annotation table");
+                }
+            }
+            // -insertions: the repeats that a genome lacks where another has them
+            final boolean insertions = flagSet.contains("insertions");
+            if (insertions && (maskonly || extupmask || readgff || extract || maskfiles || combine < 1 || combine > 3)) {
+                System.err.println("Warning: -insertions has no effect here: it compares the genomes of -joint, -collate or -combinemask");
             }
             // What one genome is in the pangenome report of a combined run: an input
             // file (all its records together — the default) or every record on its own.
@@ -330,7 +359,7 @@ public class TotalRepeats {
                     }
 
                     if (combine > 0) {
-                        TotalRepeatsCombinedResult(combine, reffile, filelist, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, ssrdetect, outdir, panByFile, between);
+                        TotalRepeatsCombinedResult(combine, reffile, filelist, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, microsats, ssrdetect, outdir, panByFile, between, insertions);
                         return;
                     }
 
@@ -354,7 +383,7 @@ public class TotalRepeats {
                         for (String nfile : filelist) {
                             if (nfile != null) {
                                 try {
-                                    ReadingMaskFile(nfile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, ssrdetect, outdir);
+                                    ReadingMaskFile(nfile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, microsats, ssrdetect, outdir);
                                 } catch (Exception e) {
                                     error("Failed to open file: " + nfile + " — " + e.getMessage());
                                 }
@@ -392,7 +421,7 @@ public class TotalRepeats {
                     for (String nfile : filelist) {
                         if (nfile != null) {
                             try {
-                                TotalRepeatsResult(nfile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, ssrdetect, outdir);
+                                TotalRepeatsResult(nfile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, microsats, ssrdetect, outdir, false, false, false);
                             } catch (Exception e) {
                                 error("Failed to open file: " + nfile + " — " + e.getMessage());
                             }
@@ -406,7 +435,7 @@ public class TotalRepeats {
                         return;
                     }
                     if (readmask) {
-                        ReadingMaskFile(infile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, ssrdetect, outdir);
+                        ReadingMaskFile(infile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, microsats, ssrdetect, outdir);
                         return;
                     }
                     if (readgff) {
@@ -422,7 +451,7 @@ public class TotalRepeats {
                         return;
                     }
 
-                    TotalRepeatsResult(infile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, ssrdetect, outdir);
+                    TotalRepeatsResult(infile, reffile, kmer, seqlen, gap, flanksshow, imaged, seqshow, width, hight, maskonly, amask, fastclustering, clusterMode, msa, landscape, sensitive, split, gff3, bed, microsats, ssrdetect, outdir, combine == 2, !panByFile, insertions);
                 }
             } else {
                 // No file or folder to analyse: report the problem and show usage.
@@ -542,6 +571,14 @@ public class TotalRepeats {
             "                       of its own format (default: off)",
             "  -bed                 Also write the repeat blocks as BED, <output>.bed, for genome",
             "                       browsers and bedtools (default: off)",
+            "  -microsat            Also write a table of the microsatellites (units of 1-6 bp), one per",
+            "                       input file, <input>.microsat.tsv: motif, number of units, place,",
+            "                       purity, and the repeat block within 100 bp (default: off).",
+            "                       With -joint, -collate or -combinemask of several genomes also the",
+            "                       number of units of each in every genome, <report>_alleles.tsv",
+            "  -microsat=10/6/5/5/5/5",
+            "                       The same with other limits: the fewest units in a row without an",
+            "                       error, for units of 1 to 6 bp (these are the default; 0 = none)",
             "  -nossr               Disable short tandem repeat (STR/SSR) detection (default: on)",
             "  -normal              Use single-threaded clustering (default: multithreaded, deterministic)",
             "  -vector              Cluster by the k-mers that blocks share and by their order: groups",
@@ -554,22 +591,27 @@ public class TotalRepeats {
             "                       2.1 billion). Neither flag has an effect in -homology mode, which",
             "                       does not cluster",
             "",
-            "COMPARATIVE / PANGENOME OPTIONS (these four require a FOLDER as input;",
-            "with a single file they are ignored and an ordinary single-file run is performed):",
+            "COMPARATIVE / PANGENOME OPTIONS (they require a FOLDER as input, only -joint also takes a",
+            "single file; the others are ignored with one, and an ordinary run is performed):",
             "  -collate             Mask each sequence on its own, then cluster all files jointly:",
             "                       per-file reports + combined report + pangenome report",
             "  -joint               One shared k-mer table over all files (repeats shared between",
-            "                       files count), then joint clustering; same reports as -collate",
+            "                       files count), then joint clustering; same reports as -collate.",
+            "                       With a single file: the same over its records (chromosomes, contigs)",
             "  -combinemask         Joint clustering of previously soft-masked (.msk) inputs;",
             "                       per-file reports + combined report + pangenome report",
             "  -homology            Mask every region homologous within or between the files and",
             "                       keep what is unique (single-copy) to each sequence",
             "  -homology=between    Mask only what other files have too; repeats within one file stay",
             "                       unmasked. With -pangroup=record, or one file: other records",
+            "  -insertions          With -joint, -collate or -combinemask: list the repeats that one",
+            "                       genome has and another lacks at the same place, with exact ends and",
+            "                       target site duplications, <report>_insertions.tsv",
             "  -pangroup=<file|record>",
-            "                       What one genome is in the pangenome report of -collate / -joint /",
-            "                       -combinemask: all records of an input file together (file, the",
-            "                       default) or every FASTA record on its own (record)",
+            "                       What one genome is for -insertions and -microsat and in the report of",
+            "                       -collate / -joint / -combinemask: all records of an input file",
+            "                       together (file, the default) or every FASTA record on its own (record).",
+            "                       With a single file and -joint: record adds a pangenome report",
             "",
             "INPUT / OUTPUT OPTIONS:",
             "  -readmask            Load a soft-masked FASTA (one or more records) for clustering,",
@@ -604,6 +646,9 @@ public class TotalRepeats {
             "",
             "  # Analyse all FASTA files in a directory:",
             "  java -jar -Xms16g -Xmx32g /path/to/TotalRepeats.jar /data/genomes/Aegilops_tauschii/",
+            "",
+            "  # One genome of many records, repeats searched in all of it together:",
+            "  " + jarMem + " genome.fasta -joint",
             "",
             "  # Pangenome run grouping size-disparate homologous repeats (containment):",
             "  " + jarMem + " /data/genomes/ -joint -contain",
@@ -679,12 +724,13 @@ public class TotalRepeats {
         if (n.endsWith(FamilyAlignment.CONSENSUS_SUFFIX)) {
             return true;                                  // family consensus sequences written by -msa
         }
-        if (n.endsWith(FamilyTable.SUFFIX) || n.endsWith(RepeatLandscape.FAMILIES_SUFFIX)
+        if (n.endsWith(FamilyTable.SUFFIX) || n.endsWith(RepeatInsertions.SUFFIX) || n.endsWith(RepeatLandscape.FAMILIES_SUFFIX)
                 || n.endsWith(RepeatLandscape.LANDSCAPE_SUFFIX)) {
             return true;                                  // tables of the families
         }
-        if (n.endsWith(BrowserTracks.GFF3_SUFFIX) || n.endsWith(BrowserTracks.BED_SUFFIX)) {
-            return true;                                  // written by -gff3 and -bed
+        if (n.endsWith(BrowserTracks.GFF3_SUFFIX) || n.endsWith(BrowserTracks.BED_SUFFIX)
+                || n.endsWith(MicrosatelliteTable.SUFFIX) || n.endsWith(MicrosatelliteAlleles.SUFFIX)) {
+            return true;                                  // written by -gff3, -bed and -microsat
         }
         if (n.endsWith(".report")) {
             // -extunique writes the extracted unique blocks as FASTA records under
@@ -723,7 +769,7 @@ public class TotalRepeats {
     private static void TotalRepeatsCombinedResult(int combine, String reffile, String[] filelist,
             int kmer, int seqlen, int gap, int flanksshow, int imgx, boolean seqshow,
             int width, int hight, boolean maskonly, boolean amask, boolean fst, int clusterMode, int msa, int landscape,
-            boolean sensitive, boolean split, boolean gff3, boolean bed, boolean ssr, String outdir, boolean panByFile, boolean between) throws IOException {
+            boolean sensitive, boolean split, boolean gff3, boolean bed, Microsatellites microsats, boolean ssr, String outdir, boolean panByFile, boolean between, boolean insertions) throws IOException {
 
         long startTime = System.nanoTime();
 
@@ -733,6 +779,7 @@ public class TotalRepeats {
         // For the pangenome report: which input file each record came from.
         List<Integer> recordFile = new ArrayList<>();
         List<String> fileLabels = new ArrayList<>();
+        List<String> recordPath = new ArrayList<>();      // that file in the output folder
 
         String combinedFile = getReportFile(filelist, outdir);
         if (combinedFile != null) {
@@ -759,6 +806,7 @@ public class TotalRepeats {
                     seqs.addAll(rf.getSequences());
                     for (int i = 0; i < rf.getSequenceCount(); i++) {
                         recordFile.add(fileLabels.size());
+                        recordPath.add(outdir == null || outdir.isEmpty() ? nfile : Paths.get(outdir).resolve(new File(nfile).getName()).toString());
                     }
                     fileLabels.add(new File(nfile).getName());
 
@@ -815,6 +863,7 @@ public class TotalRepeats {
         s2.SetShowSeq(seqshow);
         s2.SetFlanks(flanksshow);
         s2.SetFileNames(fnms);
+        s2.SetInputFiles(recordPath.toArray(String[]::new));
         s2.SetReportFile(combinedFile);
         s2.SetMaskGenerate(maskonly);
         s2.SetPairwiseMask(amask);
@@ -825,7 +874,9 @@ public class TotalRepeats {
         s2.SetSensitive(sensitive);
         s2.SetSplitting(split);
         s2.SetBrowserTracks(gff3, bed);
+        s2.SetMicrosatellites(microsats);
         s2.SetBetweenGenomes(between);
+        s2.SetInsertions(insertions);
         if (panByFile) {
             s2.SetPangenomeGroups(recordFile.stream().mapToInt(Integer::intValue).toArray(),
                     fileLabels.toArray(String[]::new));
@@ -873,9 +924,14 @@ public class TotalRepeats {
         System.out.println("Total duration: " + duration + " seconds\n");
     }
 
+    /**
+     * Analyses one file: every record on its own or, with {@code joint}, all its records together.
+     * The file is one genome, so there is a pangenome report only when {@code records} are genomes.
+     */
     private static void TotalRepeatsResult(String infile, String reffile, int kmer, int seqlen,
             int gap, int flanksshow, int imgx, boolean seqshow, int width, int hight,
-            boolean maskonly, boolean amask, boolean fst, int clusterMode, int msa, int landscape, boolean sensitive, boolean split, boolean gff3, boolean bed, boolean ssr, String outdir) {
+            boolean maskonly, boolean amask, boolean fst, int clusterMode, int msa, int landscape, boolean sensitive, boolean split, boolean gff3, boolean bed, Microsatellites microsats, boolean ssr, String outdir,
+            boolean joint, boolean records, boolean insertions) {
         try {
             long startTime = System.nanoTime();
 
@@ -911,8 +967,10 @@ public class TotalRepeats {
             s2.SetSensitive(sensitive);
             s2.SetSplitting(split);
             s2.SetBrowserTracks(gff3, bed);
+            s2.SetMicrosatellites(microsats);
             s2.SetFlanks(flanksshow);
-            s2.SetFileName(resolveOutputDir(infile, outdir) + File.separator + new File(infile).getName());
+            final String base = resolveOutputDir(infile, outdir) + File.separator + new File(infile).getName();
+            s2.SetFileName(base);
 
             if (width > 0 && hight > 0) {
                 s2.SetImage(width, hight);
@@ -927,7 +985,25 @@ public class TotalRepeats {
                 System.out.println("Reference file=" + reffile);
             }
 
-            s2.Run(imgx, fst);
+            if (joint && rf.getSequenceCount() > 1) {
+                // the files of the records are named as in the run of a folder, those of all together after the file
+                s2.SetFileNames(IntStream.rangeClosed(1, rf.getSequenceCount()).mapToObj(i -> base + "_" + i + "_").toArray(String[]::new));
+                s2.SetInputFiles(Collections.nCopies(rf.getSequenceCount(), base).toArray(String[]::new));
+                s2.SetReportFile(base + "_report");
+                s2.SetPangenome(records);
+                s2.SetInsertions(insertions);
+                System.out.println("Combined report path: " + base + "_report");
+                if (!records && !maskonly) {
+                    System.out.println("The file is one genome, so there is no pangenome report; -pangroup=record compares its records");
+                }
+                s2.RunCombining(imgx, fst);
+            } else {
+                if (joint) {
+                    System.err.println("Warning: " + (insertions ? "-joint and -insertions have" : "-joint has")
+                            + " no effect here: the file holds one sequence");
+                }
+                s2.Run(imgx, fst);
+            }
 
             long duration = (System.nanoTime() - startTime) / 1_000_000_000;
             System.out.println("Total duration: " + duration + " seconds\n");
@@ -1104,7 +1180,7 @@ public class TotalRepeats {
 
     private static void ReadingMaskFile(String inputFile, String reffile, int kmer, int seqlen,
             int gap, int flanksshow, int imgx, boolean seqshow, int width, int hight,
-            boolean fst, int clusterMode, int msa, int landscape, boolean sensitive, boolean split, boolean gff3, boolean bed, boolean ssr, String outdir) {
+            boolean fst, int clusterMode, int msa, int landscape, boolean sensitive, boolean split, boolean gff3, boolean bed, Microsatellites microsats, boolean ssr, String outdir) {
         try {
             FastaReader rf = FastaReader.fromPathRaw(Paths.get(inputFile));
 
@@ -1134,6 +1210,7 @@ public class TotalRepeats {
             s2.SetSensitive(sensitive);
             s2.SetSplitting(split);
             s2.SetBrowserTracks(gff3, bed);
+            s2.SetMicrosatellites(microsats);
             s2.SetFlanks(flanksshow);
             s2.SetFileName(resolveOutputDir(inputFile, outdir) + File.separator + new File(inputFile).getName());
 
