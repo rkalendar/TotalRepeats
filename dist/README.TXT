@@ -1,4 +1,4 @@
-TotalRepeats 4.12.0
+TotalRepeats 4.13.0
 Self-calibrated, alignment-free discovery and pangenome comparison of repeat families.
 An integrated genome-wide platform for rapid de novo identification, classification,
 annotation, comparative (pangenome) analysis and visualization of repetitive elements.
@@ -55,6 +55,11 @@ COMMON OPTIONS                                            default
   -landscape     divergence of the copies of each family (their age):    off
                  tables and a figure (-landscape=N copies, 0 = all)
   -gff3, -bed    also write the repeat blocks for genome browsers       off
+  -density       share of repeats in windows of 100 kb along the         off
+                 sequences, <input>.density.bedgraph, for genome browsers
+                 (-density=50k, 1m: windows of another length;
+                 -density=100k/10: also files for the STRs and for each
+                 of the 10 largest families, best together with -joint)
   -microsat      table of the microsatellites, <input>.microsat.tsv:     off
                  motif, number of units, place, repeat beside it;
                  with -joint, -collate, -combinemask also the units
