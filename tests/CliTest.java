@@ -43,6 +43,7 @@ final class CliTest {
             familyAlignment(tmp);
             familyTable(tmp);
             browserTracks(tmp);
+            density(tmp);
             microsatellites(tmp);
             alleles(tmp);
             compressed(tmp);
@@ -150,6 +151,8 @@ final class CliTest {
         Files.writeString(dir.resolve("g.fasta_1.gff3"), "##gff-version 3\n", UTF_8);
         Files.writeString(dir.resolve("g.fasta_1.bed"), "g\t0\t9\n", UTF_8);
         Files.writeString(dir.resolve("g.fasta.microsat.tsv"), "Seqid\tStart\n", UTF_8);
+        Files.writeString(dir.resolve("g.fasta.density.bedgraph"), "g\t0\t9\t1.00\n", UTF_8);
+        Files.writeString(dir.resolve("g.fasta_1.density.family_3.bedgraph"), "g\t0\t9\t1.00\n", UTF_8);
         Files.writeString(dir.resolve("report_alleles.tsv"), "ID\tGenome\n", UTF_8);
         // -extunique writes FASTA-shaped records under .report, so an unfiltered
         // rerun would read them straight back in.
@@ -158,19 +161,19 @@ final class CliTest {
 
         String log = runMain(dir.toString(), "-maskonly", "-out=" + out);
         TestRunner.ok("previous output is skipped in a normal run",
-                log.contains("Skipped 11 previously generated output file(s)"));
+                log.contains("Skipped 13 previously generated output file(s)"));
         TestRunner.ok("the .report of -extunique is not read back as input",
-                log.contains("Skipped 11"));
+                log.contains("Skipped 13"));
 
         // -readmask consumes .msk, so that one must NOT be skipped
         String log2 = runMain(dir.toString(), "-readmask", "-out=" + out);
         TestRunner.ok("readmask keeps .msk as input",
-                log2.contains("Skipped 10 previously generated output file(s)"));
+                log2.contains("Skipped 12 previously generated output file(s)"));
 
         // -readgff consumes .gff
         String log3 = runMain(dir.toString(), "-readgff", "-out=" + out);
         TestRunner.ok("readgff keeps .gff as input",
-                log3.contains("Skipped 10 previously generated output file(s)"));
+                log3.contains("Skipped 12 previously generated output file(s)"));
 
         // a folder holding nothing but old output is reported, not analysed
         Path onlyOut = Files.createDirectories(tmp.resolve("onlyout"));
@@ -430,6 +433,164 @@ final class CliTest {
             TestRunner.ok("no tracks without the options",
                     walk.noneMatch(f -> f.toString().endsWith(".gff3") || f.toString().endsWith(".bed")));
         }
+    }
+
+    /** -density gives one file per input file: the share of each window that the blocks of the annotation tables cover. */
+    private static void density(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("den_in"));
+        java.util.Map<String, String> records = new java.util.LinkedHashMap<>();
+        records.put("rec1", withRepeats(7, 6) + "ca".repeat(100) + randomDna(new Random(2), 90) + "n".repeat(333) + withRepeats(7, 2));
+        records.put("rec2", diverged(8));
+        records.put("rec3", randomDna(new Random(3), 450));
+        records.put("rec4", sharing(7, 8, 4));
+        Files.writeString(dir.resolve("m.fasta"), ">rec1 of m\n" + records.get("rec1") + "\n>rec2\n" + records.get("rec2") + "\n>rec3\n" + records.get("rec3") + "\n", UTF_8);
+        Files.writeString(dir.resolve("n.fasta"), ">rec4\n" + records.get("rec4") + "\n", UTF_8);
+        for (String mode : new String[]{"", "-joint", "-collate", "-combinemask", "-readmask", "-sensitive", "-nossr", "-split"}) {
+            boolean masks = mode.equals("-combinemask") || mode.equals("-readmask");
+            Path in = masks ? Files.createDirectories(tmp.resolve("den_masks")) : dir;
+            if (masks) {
+                StringBuilder all = new StringBuilder();
+                for (int i = 1; i <= 3; i++) {
+                    all.append(Files.readString(tmp.resolve("den_out").resolve("m.fasta_" + i + ".msk"), UTF_8).strip()).append('\n');
+                }
+                Files.writeString(in.resolve("m.msk"), all, UTF_8);
+                Files.copy(tmp.resolve("den_out").resolve("n.fasta.msk"), in.resolve("n.msk"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            Path out = Files.createDirectories(tmp.resolve("den_out" + mode));
+            String log = mode.isEmpty() ? runMain(in.toString(), "-density=100/3", "-out=" + out) : runMain(in.toString(), mode, "-density=100/3", "-out=" + out);
+            String type = masks ? ".msk" : ".fasta";
+            java.util.List<Path> files;
+            try (var walk = Files.walk(out)) {
+                files = walk.filter(f -> f.toString().endsWith(".density.bedgraph")).sorted().toList();
+            }
+            TestRunner.eq("one file per input file " + mode, "m" + type + ".density.bedgraph n" + type + ".density.bedgraph",
+                    String.join(" ", files.stream().map(f -> f.getFileName().toString()).toList()));
+            TestRunner.eq("the windows of three records " + mode, windowsOf(out, records, 0, "rec1", "rec2", "rec3"), Files.readString(out.resolve("m" + type + ".density.bedgraph"), UTF_8));
+            TestRunner.eq("and those of the other file " + mode, windowsOf(out, records, 0, "rec4"), Files.readString(out.resolve("n" + type + ".density.bedgraph"), UTF_8));
+            TestRunner.ok("the option is known " + mode, !log.contains("unrecognized option") && !log.contains("no effect") && log.contains("windows of 100 bp; mean "));
+            familyWindows(out, records, type, mode);
+        }
+
+        String file = dir.resolve("m.fasta").toString();
+        Path one = Files.createDirectories(tmp.resolve("den_one"));
+        TestRunner.ok("no advice to join what is joined", !runMain(file, "-joint", "-density=100/3", "-gff3", "-out=" + one).contains("numbered anew"));
+        for (Path f : familyFiles(one)) {
+            String id = f.toString().replaceAll(".*family_(\\d+).*", "$1");
+            TestRunner.eq("-joint with one file, family " + id, windowsOf(one, records, Integer.parseInt(id), "rec1", "rec2", "rec3"), Files.readString(f, UTF_8));
+        }
+        TestRunner.eq("three families in one file each", 3, familyFiles(one).size());
+        TestRunner.eq("-joint with one file", windowsOf(one, records, 0, "rec1", "rec2", "rec3"), Files.readString(one.resolve("m.fasta.density.bedgraph"), UTF_8));
+        Path usual = Files.createDirectories(tmp.resolve("den_usual"));
+        runMain(file, "-density", "-out=" + usual);
+        TestRunner.ok("no families unless they are asked for", familyFiles(usual).isEmpty() && !Files.exists(usual.resolve("m.fasta.density.STR.bedgraph")));
+        TestRunner.ok("many sequences are better joined", runMain(file, "-density=/2", "-out=" + Files.createDirectories(tmp.resolve("den_apart"))).contains("numbered anew"));
+        String lines = Files.readString(usual.resolve("m.fasta.density.bedgraph"), UTF_8);
+        TestRunner.ok("a record shorter than the window has one line", lines.matches("rec1\t0\t" + records.get("rec1").length() + "\t[0-9.]+\nrec2\t0\t"
+                + records.get("rec2").length() + "\t[0-9.]+\nrec3\t0\t450\t[0-9.]+\n"));
+        Path bad = Files.createDirectories(tmp.resolve("den_bad"));
+        TestRunner.ok("a window that is none is reported", runMain(file, "-density=10", "-out=" + bad).contains("Warning: -density=10 not recognised"));
+        TestRunner.eq("and the usual one is taken", lines, Files.readString(bad.resolve("m.fasta.density.bedgraph"), UTF_8));
+        Path plain = Files.createDirectories(tmp.resolve("den_plain"));
+        runMain(file, "-out=" + plain);
+        TestRunner.ok("no file without the option", !Files.exists(plain.resolve("m.fasta.density.bedgraph")));
+        java.util.Map<String, String> with = outputs(usual, dir);
+        with.keySet().removeIf(f -> f.endsWith(".bedgraph"));
+        TestRunner.ok("no other file changes", with.size() > 5 && with.equals(outputs(plain, dir)));
+        for (String mode : new String[]{"-maskonly", "-homology", "-extract", "-extunique"}) {
+            Path none = Files.createDirectories(tmp.resolve("den_none" + mode));
+            TestRunner.ok("no annotation, no windows " + mode, runMain(dir.toString(), mode, "-density", "-out=" + none).contains("-density has no effect here"));
+            try (var walk = Files.walk(none)) {
+                TestRunner.ok("no file is written " + mode, walk.noneMatch(f -> f.toString().endsWith(".bedgraph")));
+            }
+        }
+    }
+
+    private static java.util.List<Path> familyFiles(Path out) throws Exception {
+        try (var walk = Files.walk(out)) {
+            return walk.filter(f -> f.getFileName().toString().matches(".*\\.density\\.family_\\d+\\.bedgraph")).sorted().toList();
+        }
+    }
+
+    /** The files of -density=100/3 for the STRs and the largest families of m and n, which have rec1 to rec3 and rec4. */
+    private static void familyWindows(Path out, java.util.Map<String, String> records, String type, String mode) throws Exception {
+        boolean strs = !mode.equals("-nossr");
+        TestRunner.eq("the files of the STRs " + mode, strs ? 2 : 0, java.util.stream.Stream.of("m", "n").filter(f -> Files.exists(out.resolve(f + type + ".density.STR.bedgraph"))).count());
+        if (strs) {
+            TestRunner.eq("their windows " + mode, windowsOf(out, records, 1, "rec1", "rec2", "rec3"), Files.readString(out.resolve("m" + type + ".density.STR.bedgraph"), UTF_8));
+        }
+        boolean combined = mode.equals("-joint") || mode.equals("-collate") || mode.equals("-combinemask");
+        java.util.Map<String, java.util.Map<Integer, Long>> sizes = new java.util.TreeMap<>();        // by record, or of all together
+        java.util.List<Path> tables;
+        try (var walk = Files.walk(out)) {
+            tables = walk.filter(f -> f.toString().endsWith(".gff") && !f.getFileName().toString().contains("report")).toList();
+        }
+        for (Path t : tables) {
+            for (String row : rowsOf(t)) {
+                String[] c = row.split("\t");
+                if (c.length > 6 && c[1].equals("CRP")) {
+                    sizes.computeIfAbsent(combined ? "all" : c[0], x -> new java.util.TreeMap<>()).merge(Integer.parseInt(c[2]), Long.parseLong(c[4]) - Long.parseLong(c[3]) + 1, Long::sum);
+                }
+            }
+        }
+        java.util.List<String> want = new java.util.ArrayList<>();
+        java.util.List<String> wrong = new java.util.ArrayList<>();
+        for (var e : sizes.entrySet()) {
+            java.util.List<Integer> ids = new java.util.ArrayList<>(e.getValue().keySet());
+            ids.sort(java.util.Comparator.comparingLong((Integer id) -> -e.getValue().get(id)).thenComparingInt(id -> id));
+            for (int id : ids.subList(0, Math.min(3, ids.size()))) {
+                for (String file : combined ? new String[]{"m", "n"} : new String[]{e.getKey()}) {
+                    String[] names = file.equals("m") ? new String[]{"rec1", "rec2", "rec3"} : file.equals("n") ? new String[]{"rec4"} : new String[]{file};
+                    String base = combined ? file + type : file.equals("rec4") ? "n" + type + "_1" : "m" + type + "_" + file.substring(3);
+                    String name = base + ".density.family_" + id + ".bedgraph";
+                    want.add(name);
+                    if (Files.exists(out.resolve(name)) && !Files.readString(out.resolve(name), UTF_8).equals(windowsOf(out, records, id, names))) {
+                        wrong.add(name);
+                    }
+                }
+            }
+        }
+        want.sort(null);
+        TestRunner.eq("the files of the three largest families " + mode, String.join(" ", want), String.join(" ", familyFiles(out).stream().map(f -> f.getFileName().toString()).toList()));
+        TestRunner.ok("enough of them " + mode + ": " + want.size(), want.size() >= 5);
+        TestRunner.eq("their windows are those of the annotation tables " + mode, "", String.join(" ", wrong));
+    }
+
+    /** What -density=100 should write for these records, letter by letter from the annotation tables in {@code out}; of one cluster if {@code id > 0}. */
+    private static String windowsOf(Path out, java.util.Map<String, String> records, int id, String... names) throws Exception {
+        java.util.List<Path> tables;
+        try (var walk = Files.walk(out)) {
+            tables = walk.filter(f -> f.toString().endsWith(".gff") && !f.getFileName().toString().contains("report")).toList();
+        }
+        StringBuilder b = new StringBuilder();
+        for (String name : names) {
+            String s = records.get(name);
+            boolean[] in = new boolean[s.length()];
+            for (Path t : tables) {
+                for (String row : rowsOf(t)) {
+                    String[] c = row.split("\t");
+                    if (c.length > 6 && c[0].equals(name) && (id == 0 || (id == 1 ? c[1].equals("STR") : c[1].equals("CRP") && c[2].equals("" + id)))) {
+                        java.util.Arrays.fill(in, Integer.parseInt(c[3]) - 1, Integer.parseInt(c[4]), true);
+                    }
+                }
+            }
+            for (int from = 0; from < s.length(); from += 100) {
+                int known = 0;
+                int covered = 0;
+                int to = Math.min(s.length(), from + 100);
+                for (int p = from; p < to; p++) {
+                    if ("acgt".indexOf(s.charAt(p)) >= 0) {
+                        known++;
+                        covered += in[p] ? 1 : 0;
+                    }
+                }
+                if (known > 0) {
+                    long value = Math.round(10000.0 * covered / known);
+                    b.append(name).append('\t').append(from).append('\t').append(to).append('\t')
+                            .append(value / 100).append('.').append(value / 10 % 10).append(value % 10).append('\n');
+                }
+            }
+        }
+        return b.toString();
     }
 
     /** -microsat gives one table per input file with the same microsatellites in every mode that annotates. */
@@ -1746,7 +1907,7 @@ final class CliTest {
         return buf.toString(UTF_8);
     }
 
-    private static void deleteTree(Path root) {
+    static void deleteTree(Path root) {
         try (var walk = Files.walk(root)) {
             walk.sorted(Comparator.reverseOrder()).forEach(p -> {
                 try {

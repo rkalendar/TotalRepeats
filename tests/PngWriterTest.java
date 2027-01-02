@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Random;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -28,6 +29,7 @@ final class PngWriterTest {
         TestRunner.suite("PngWriter");
         firstUseOfFonts();
         blankStrips();
+        blankRows();
         wideImages();
         figureInTiles();
         File file = File.createTempFile("totalrepeats", ".png");
@@ -140,6 +142,7 @@ final class PngWriterTest {
                 BufferedImage whole = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
                 figure.paint(whole.createGraphics(), 0, 0, w, h);
                 int drawn = 0, parts = 0;
+                BitSet changing = figure.changing(h);
                 for (int t = 0; t < 400; t++) {
                     int left = rnd.nextInt(w), top = rnd.nextInt(t % 4 == 0 ? 100 : h);
                     int wide = Math.min(w - left, 1 + rnd.nextInt(300)), high = Math.min(h - top, 1 + rnd.nextInt(40));
@@ -151,8 +154,9 @@ final class PngWriterTest {
                     int[] want = whole.getRGB(left, top, wide, high, null, 0, wide);
                     parts += Arrays.equals(want, part.getRGB(0, 0, wide, high, null, 0, wide)) ? 0 : 1;
                     drawn += Arrays.stream(want).anyMatch(p -> p != -1) ? 1 : 0;
-                    boolean blank = Arrays.stream(whole.getRGB(0, top, w, high, null, 0, w)).allMatch(p -> p == -1);
-                    parts += figure.blank(top, top + high) && !blank ? 1 : 0;
+                    for (int y = Math.max(1, top); y < top + high; y++) {
+                        parts += changing.get(y) || Arrays.equals(whole.getRGB(0, y, w, 1, null, 0, w), whole.getRGB(0, y - 1, w, 1, null, 0, w)) ? 0 : 1;
+                    }
                 }
                 wrong += parts == 0 && drawn > 100 ? "" : ends.length + "/" + line + ": " + parts + " of " + drawn + " ";
             }
@@ -160,7 +164,7 @@ final class PngWriterTest {
         TestRunner.eq("parts of a figure that are drawn otherwise than in the whole figure", "", wrong);
     }
 
-    /** Strips known to be blank are not drawn; the file is the same to the byte. */
+    /** Rows known to be blank are not drawn; the picture is the same. */
     private static void blankStrips() throws Exception {
         File drawn = File.createTempFile("totalrepeats", ".png");
         File known = File.createTempFile("totalrepeats", ".png");
@@ -192,20 +196,78 @@ final class PngWriterTest {
                     }
 
                     @Override
-                    public boolean blank(int top, int bottom) {
-                        return top >= 22 && (line < top || line >= bottom);
+                    public BitSet changing(int h) {
+                        BitSet rows = new BitSet();
+                        rows.set(0, 23);
+                        if (line >= 0) {
+                            rows.set(line, line + 2);
+                        }
+                        return rows;
                     }
                 }, 20);
-                differing += Arrays.equals(Files.readAllBytes(drawn.toPath()), Files.readAllBytes(known.toPath())) ? 0 : 1;
-                differing += differing(image, ImageIO.read(known));
+                differing += sound(known) ? 0 : 1;
+                differing += differing(image, ImageIO.read(drawn)) + differing(image, ImageIO.read(known));
             }
             calls = n.get();
-            TestRunner.eq("strips known to be blank: the same files", 0, differing);
-            TestRunner.ok("most strips were not drawn: " + calls + " of 480 were", calls < 200);
+            TestRunner.eq("rows known to be blank: the same pictures", 0, differing);
+            TestRunner.ok("most strips were not drawn: " + calls + " tiles of 480 were", calls < 200);
         } finally {
             Files.deleteIfExists(drawn.toPath());
             Files.deleteIfExists(known.toPath());
         }
+    }
+
+    /** Pictures with blank rows of every number between the others, in strips of every height. */
+    private static void blankRows() throws Exception {
+        File file = File.createTempFile("totalrepeats", ".png");
+        StringBuilder bad = new StringBuilder();
+        long asked = 0, rows = 0;
+        AtomicInteger drawn = new AtomicInteger();
+        try {
+            Random rnd = new Random(12);
+            int[] colours = {2, 4, 6, 40, 700};
+            for (int t = 0; t < 120; t++) {
+                int w = 1 + rnd.nextInt(t % 2 == 0 ? 5000 : 300), h = 1 + rnd.nextInt(700);
+                BufferedImage some = image(rnd, w, 30, colours[t % 5]);
+                BufferedImage image = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+                BitSet changing = new BitSet();
+                int from = -1;                                // the row of the other picture that is there; -1 = none
+                for (int y = 0; y < h; y++) {
+                    if (from >= 0 || rnd.nextInt(t % 3 == 0 ? 8 : 90) == 0) {
+                        changing.set(y);                      // in some of these rows nothing does
+                        from = rnd.nextInt(6) == 0 ? -1 : rnd.nextInt(30);
+                    }
+                    int[] row = new int[w];
+                    Arrays.fill(row, 0xFFFFFF);
+                    image.setRGB(0, y, w, 1, from < 0 ? row : some.getRGB(0, from, w, 1, row, 0, w), 0, w);
+                }
+                changing.set(h, h + rnd.nextInt(40));         // what is below the picture does not matter
+                Color[] known = new Color[t % 4 == 0 ? 0 : Math.min(256, colours[t % 5]) + 1];
+                for (int i = 0; i < known.length; i++) {
+                    known[i] = (i == 0) ? Color.WHITE : new Color((i - 1) * 5003 + 77);
+                }
+                final boolean once = known.length > 0 && known.length <= 256;      // all colours are announced, and not too many
+                asked += once ? changing.get(1, h).cardinality() + 1 : 0;
+                rows += once ? h : 0;
+                PngWriter.write(w, h, 47244, file, new PngWriter.Painter() {
+                    @Override
+                    public void paint(Graphics2D g, int left, int top, int right, int bottom) {
+                        drawn.addAndGet(once && left == 0 ? bottom - top : 0);
+                        g.drawImage(image.getSubimage(left, top, right - left, bottom - top), left, top, null);
+                    }
+
+                    @Override
+                    public BitSet changing(int height) {
+                        return (BitSet) changing.clone();
+                    }
+                }, 1 + rnd.nextInt(t % 7 == 0 ? 9 : 400), known);
+                bad.append(differing(image, ImageIO.read(file)) == 0 && sound(file) ? "" : t + ":" + w + "x" + h + " ");
+            }
+        } finally {
+            Files.deleteIfExists(file.toPath());
+        }
+        TestRunner.eq("pictures with blank rows that are wrong", "", bad.toString());
+        TestRunner.ok("rows drawn: " + drawn + " for " + asked + " of " + rows, drawn.get() >= asked && drawn.get() < 2 * asked && asked < rows / 2);
     }
 
     private static void write(BufferedImage image, File file, int stripRows) throws java.io.IOException {

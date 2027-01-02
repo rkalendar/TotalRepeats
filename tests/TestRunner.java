@@ -168,11 +168,13 @@ public final class TestRunner {
         guard("PangenomeAnalysis", PangenomeAnalysisTest::run);
         guard("PngWriter", PngWriterTest::run);
         guard("FileQueue", FileQueueTest::run);
+        guard("BlankRows", BlankRowsTest::run);
         guard("ScoreScan", ScoreScanTest::run);
         guard("FamilyAligner", FamilyAlignerTest::run);
         guard("TandemUnit", TandemUnitTest::run);
         guard("FamilyTable", FamilyTableTest::run);
         guard("BrowserTracks", BrowserTracksTest::run);
+        guard("RepeatDensity", RepeatDensityTest::run);
         guard("Microsatellites", MicrosatellitesTest::run);
         guard("MicrosatelliteAlleles", MicrosatelliteAllelesTest::run);
         guard("RepeatInsertions", RepeatInsertionsTest::run);
