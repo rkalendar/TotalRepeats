@@ -1,4 +1,4 @@
-TotalRepeats 4.11.5
+TotalRepeats 4.12.0
 Self-calibrated, alignment-free discovery and pangenome comparison of repeat families.
 An integrated genome-wide platform for rapid de novo identification, classification,
 annotation, comparative (pangenome) analysis and visualization of repetitive elements.
@@ -55,6 +55,11 @@ COMMON OPTIONS                                            default
   -landscape     divergence of the copies of each family (their age):    off
                  tables and a figure (-landscape=N copies, 0 = all)
   -gff3, -bed    also write the repeat blocks for genome browsers       off
+  -microsat      table of the microsatellites, <input>.microsat.tsv:     off
+                 motif, number of units, place, repeat beside it;
+                 with -joint, -collate, -combinemask also the units
+                 in every genome, <report>_alleles.tsv
+                 (-microsat=10/6/5/5/5/5: fewest units of 1-6 bp)
   -nossr         disable short tandem repeat detection    detection on
   -maskonly      soft-masked FASTA only                   off
   -lib=<path>    annotate families against a FASTA library (Repbase, Dfam, custom)
@@ -65,14 +70,17 @@ COMMON OPTIONS                                            default
                  4-mer composition above 2.1 billion k-mers)
   -normal        single-threaded clustering               multithreaded
 
-COMPARATIVE MODES (the input must be a folder)
+COMPARATIVE MODES (the input must be a folder; -joint also takes one file)
   -collate       mask each file on its own, cluster all files jointly
-  -joint         one shared k-mer table over all files, then joint clustering
+  -joint         one shared k-mer table over all files, then joint clustering;
+                 with a single file, over all its sequences (chromosomes, contigs)
   -combinemask   joint clustering of previously masked (.msk) files
   -homology      mask everything homologous within or between the files;
                  what remains is unique to each sequence
   -homology=between  mask only what other files have too; repeats within
                  one file stay unmasked
+  -insertions    with -joint, -collate or -combinemask: list the repeats that
+                 one genome has and another lacks at the same place
   Every comparative run writes per-file reports, a combined report and a
   pangenome report (core / accessory / unique families, rarefaction and
   Heaps' law, genomic fluidity, Jaccard and Bray-Curtis distances with a UPGMA
